@@ -71,17 +71,24 @@ app.post('/signin', { config: { access: 'public' } }, signin);
 
 ## wrpc
 
-Use the `authorize` hook from `SKILL.md` as a router-level `preValidation`. It runs after the session
-gate and before input validation, for calls, subscriptions and inbound events, and also when wrpc is
-mounted in Fastify. Declare the rule in `meta.authz`.
+Use the `preAuthorize` of `SKILL.md` in the `auth` option of the router. It runs after the identity check
+and before the payload is parsed, for calls, subscriptions and inbound events, and also when wrpc is
+mounted in Fastify. Declare the rule in `auth: { authz }` of the procedure.
 
-Checked over a real WebSocket on wrpc 2.2.0 and Kerberos 4.3.0:
+Checked over a real WebSocket on wrpc 4.0.0 and Kerberos 4.3.0:
 
-| Caller | Guarded procedure | No `meta.authz` | Bare function | Subscription |
+| Caller | Guarded procedure | No `authz` | Bare function | Subscription |
 | --- | --- | --- | --- | --- |
-| Anonymous | 403 | | | |
+| Anonymous | 401 | 401 | 401 | 401 |
 | Session without the role | 403 | 403 | 403 | 403 |
-| Session with the role | runs | 403 | | runs, undeclared one 403 |
+| Session with the role | runs | 403 | 403 | runs, undeclared one 403 |
+
+Mounted in Fastify beside the `access` plugin above:
+
+- The routes of `wrpcFastify` declare no `config.access`, so the `onRoute` hook refuses to start. Review
+  them once with `publicPrefixes: ['/api']` (the `basePath`): access there is the `auth` policy's.
+- Since wrpc 4.0 a WebSocket upgrade is a request to that route, so global hooks run on it. A global
+  rate limit or a header check now sees handshakes too. `request.wrpc?.transport` is `'ws'` on one.
 
 ## List endpoints: query plans
 

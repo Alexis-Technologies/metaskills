@@ -1,7 +1,7 @@
 # @alexify/protoarray
 
 Schema-based serialization that stays JSON: objects travel as positional arrays, and a schema shared
-by both sides maps each position back to its key. Version 2.1.0, tag `v2.1.0`, Node.js 18+, no
+by both sides maps each position back to its key. Version 3.1.0, tag `v3.1.0`, Node.js 18+, no
 runtime dependencies. Needs metaschema 3.4+ where schemas are defined. A client that receives
 snapshots needs protoarray alone.
 
@@ -45,8 +45,31 @@ reply.send(User.snapshot);
 const ClientUser = Schema.from(await response.json());
 ```
 
-With wrpc, pass a packet `codec` of `encode(packet)` and `decode(text)`. No official codec ships yet.
-`docs/guide/wrpc.md` of protoarray holds a schema for the packets.
+## With wrpc
+
+wrpc 4.0 ships the official codec. Do not write one:
+
+```js
+const { protoarrayCodec } = require('@alexify/wrpc/protoarray');
+
+const server = new Server({ router, codec: protoarrayCodec() });
+const client = await WrpcClient.connect(url, { codec: protoarrayCodec() });
+```
+
+- The two ends negotiate it per connection. A client without it gets JSON.
+- It needs no protoarray at run time. Inject it (`protoarrayCodec({ protoarray, binary })`) to type
+  payloads by the metaschema `input` and `output` of a procedure, where a level sets
+  `codec: { payloads: true }` and the client holds the same schemas.
+- A typed payload arrives with every key of its schema, `null` where the value had none. Test
+  `args.age === null || args.age === undefined`, not `'age' in args`.
+- An application that negotiates WebSocket subprotocols itself never sees the codec's tokens.
+
+## Binary wire
+
+`toBinary(User, value)` writes a string past 21 characters as UTF-16. `Schema.from(definition,
+{ strings: 'utf8' })` halves long ASCII (uuids, URLs, English) and is the writer's choice alone: every
+reader since 2.1 reads both. Leave the default for Chinese, Japanese, Korean or Thai text.
+`intern`, `delta` and layouts other than rows have no binary form (`ALX_ERR_NO_BINARY_FORM`).
 
 ## Evolution rules
 
@@ -67,7 +90,11 @@ A breaking change goes through `/resolve`, which reads old payloads by name.
 
 - **`encode` trusts its input.** `User.encode({ id: 'x', name: 'Ada' })` gives `['x', 'Ada']`. Check
   values with `User.source.check` before encoding where a producer can be wrong.
-- `decode` checks by default and throws `DecodeError` with `code` and `path`.
+- `decode` checks by default and throws `DecodeError` with `code` (`ALX_ERR_DECODE_TYPE`,
+  `ALX_ERR_DECODE_STRUCTURE`), `path`, `schema`, `id` and `offset`. The last two are `undefined` where
+  they do not apply: test the value, not the key.
+- Since 3.0 every code is `ALX_ERR_*` and the error classes take `(message, { code, path, cause })`. A
+  standalone module of the `inline` runtime written by 2.x still throws the old codes: compile it again.
 - **A reordered definition decodes silently into the wrong keys** when the types still fit, as they
   do for two strings. Add a test that pins `User.toString()`, the canonical form, or use `/evolve`.
 - A decoded object always carries every key, with `null` for what was missing.

@@ -22,17 +22,17 @@ consumer is the Validation chain of `js-contracts-schemas`.
 
 ## Versions and status
 
-Read from each repository on 2026-11-25 (`package.json`, git tags, `CHANGELOG.md`). The npm registry
-was not queried: before pinning, compare with `pnpm view <package> version`, and read
+Read from each repository on 2026-12-25 (`package.json`, git tags, `CHANGELOG.md`). The released
+versions match npm on that date. Before pinning, run `pnpm view <package> version`, and read
 `node_modules/<package>/package.json` before trusting an API detail.
 
 | Package | Version | Node.js | Status | Role |
 | --- | --- | --- | --- | --- |
 | `@alexify/kerberos` | 4.3.0 | 18+ | released | authorization policies |
-| `@alexify/wrpc` | 2.2.0 | **22+** | released | realtime RPC |
-| `@alexify/migronaut` | 2.5.0 | **22.18+** | released | MongoDB migrations |
+| `@alexify/wrpc` | 4.0.0 | **22+** | released | realtime RPC |
+| `@alexify/migronaut` | 3.0.0 | **22.18+** | released | MongoDB migrations |
 | `@alexify/metaschema` | 4.0.0 | 18+ | released | single source of schemas |
-| `@alexify/protoarray` | 2.1.0 | 18+ | released | positional JSON serialization |
+| `@alexify/protoarray` | 3.1.0 | 18+ | released | positional JSON serialization |
 | `@alexify/mailer` | 1.2.1 | **22+** | released, email only | email and its reliability layer |
 | `@alexify/mailer` | 2.0 | **22+** | **unreleased**, branch `feature/messenger` | twelve more channels |
 | `@alexify/syncom` | 0.0.1 | **24+** | **not published** | local-first sync engine |
@@ -56,6 +56,7 @@ it optional when most consumers never use it: migronaut requires `mongodb` on fi
 | Rewrite documents to a new shape `v` | `migronaut` background migration, or a BullMQ job | lazy migration on read |
 | Current indexes and validators of a collection | `migronaut converge` | experimental: review the plan |
 | Fewer bytes for repeated records on a shared schema | `protoarray` | public APIs, low-volume endpoints |
+| Fewer bytes on a wrpc connection | `protoarrayCodec()` of `wrpc/protoarray` | before measuring the traffic |
 | Transactional email with retries and delivery events | `mailer` 1.x | SMS, chat, push: not released |
 | SMS, chat apps, push | nothing yet: `mailer` 2.0 is unreleased | `@alexify/messenger`: never published |
 | Email that must go out when a write commits | `mailer/mongodb` outbox | no replica set |
@@ -81,7 +82,7 @@ it optional when most consumers never use it: migronaut requires `mongodb` on fi
 - Target the current major. A consumer on an older major gets the older behaviour, and a caret range
   never crosses a major.
 - Validate at the boundary with metaschema, authorize with Kerberos, then run domain code. Keep that
-  order on every transport.
+  order on every transport. A right that needs no args may be asked before parsing.
 - Never advise installing `@alexify/syncom`, `@alexify/messenger` or an unreleased mailer 2.0.
 - Inject hosts and drivers. Do not add a runtime dependency to a library to reach one.
 - Match errors on `code`, never on the message text.
@@ -114,20 +115,25 @@ Choose it for realtime next to REST, mounted in Fastify through `@alexify/wrpc/f
 ```js
 const { defineRouter, procedure } = require('@alexify/wrpc');
 
-const meta = { authz: { resource: 'chat', action: 'send' } };
-const send = procedure({ input: SendMessage, meta, handler: sendMessage });
-const router = defineRouter({ chat: { send } }, { hooks: { preValidation: authorize } });
+const rule = { authz: { resource: 'chat', action: 'send' } };
+const send = procedure({ input: SendMessage, auth: rule, handler: sendMessage });
+const router = defineRouter({ chat: { send } }, { auth: { authorize } });
 ```
 
 - **`access` is only a session gate.** A procedure without `access` defaults to `'session'`: anonymous
-  callers get 403 and **every signed-in user is admitted**, whatever their role. Any other value
+  callers are refused and **every signed-in user is admitted**, whatever their role. Any other value
   throws when the procedure is built.
-- **So Kerberos must run in a wrpc hook.** Use a router-level `preValidation` that refuses a
-  non-public procedure with no declared rule. The hook is in `references/kerberos.md`.
+- **So Kerberos runs in the `auth` policy.** `authorize` gets the validated args and allows only with
+  `true`: return `false` for a procedure with no `authz`. It is asked again while a feed or a room of
+  the call lasts, which a hook is not. The function is in `references/kerberos.md`.
+- Start sessions with `{ id, roles }` at the top of the state: that is `context.principal`, and `id` is
+  what `revoke({ subject })` and `recheck({ subject })` name.
 - `system/introspect` is public by default and lists every method. Set `introspection`.
-- `timeout` rejects the caller and leaves the handler running. Watch `context.signal`.
+- `timeout` answers the caller and aborts `context.signal`. The handler runs on unless it watches it.
+- `output` is checked only under `validation: { output: true }`.
 - A login over WebSocket sets no cookie. Log in over HTTP.
 - `MemorySessionStore` is the default: replace it past one process.
+- An option nobody reads is a `ConfigError` since 4.0: start the server once before a deploy.
 
 ## migronaut
 
@@ -145,7 +151,9 @@ try {
 }
 ```
 
-- `up` and `down` are both required in a migration file.
+- `up` and `down` are both required in a migration file, and a mistyped export (`useTransactions`) is
+  refused since 3.0.
+- Codes are `ALX_ERR_*` since 3.0. Stop a run before `disconnect()`, which rejects under it.
 - A transaction needs a replica set, and every driver call must pass `{ session }`.
 - **Its versioning defaults are not the Alexis field names.** Set
   `versioning: { current, min, field: 'v', revisionField: 'rev' }`, and pass them to its helpers.
@@ -197,6 +205,8 @@ const user = User.parse(wire);
 - **A position is forever.** Append only. A reorder between fields of one type decodes silently into
   the wrong keys.
 - `encode` trusts its input: check with `User.source.check` where a producer can be wrong.
+- Codes are `ALX_ERR_ENCODE_*` and `ALX_ERR_DECODE_*` since 3.0.
+- On wrpc 4.0 do not write a codec: `protoarrayCodec()` of `@alexify/wrpc/protoarray` is the official one.
 - A field appended to an `Entity` takes the position of its id. Declare the id in the definition.
 
 ## mailer
@@ -231,9 +241,9 @@ experiments, through a workspace link, with the maintainer's agreement.
 
 A realtime write in an app:
 
-1. `wrpc` receives the call and checks the session.
-2. A `preValidation` hook asks `kerberos`.
-3. The metaschema `Schema` passed as `input` validates and applies defaults.
+1. `wrpc` receives the call, and its `auth` policy checks who the caller is.
+2. The metaschema `Schema` passed as `input` validates and applies defaults.
+3. `auth.authorize` asks `kerberos` about the record the args name.
 4. The handler calls the service. The aggregate enforces invariants.
 5. The DAL maps with `toDocument`, guards updates with `checkUpdate`, and filters on `rev` where
    the aggregate uses optimistic concurrency.
@@ -243,7 +253,8 @@ A realtime write in an app:
 ## Anti-patterns
 
 - `procedure({ handler })` treated as protected for admins: it admits every session.
-- `procedure({ access: 'admin' })`: it throws at build. Roles belong in a hook.
+- `procedure({ access: 'admin' })`: it throws at build. Roles belong in `auth`.
+- Rights checked in a wrpc hook: a feed or a room goes on after the right is gone.
 - A `DENY` rule on `view:*` in a project pinned below Kerberos 4.
 - Authorizing a list with `isAllowed` per row instead of `planResources`.
 - Writing a Zod, TypeBox or Ajv schema by hand next to a metaschema definition.
@@ -258,7 +269,7 @@ A realtime write in an app:
 ## Checklist
 
 - [ ] The installed major is the one the code is written for.
-- [ ] Every non-public wrpc procedure declares a rule, and the hook refuses one that does not.
+- [ ] Every non-public wrpc procedure declares an `authz`, and `authorize` refuses one that does not.
 - [ ] `introspection` is decided, and the session store is shared past one process.
 - [ ] Kerberos runs with `onError: 'deny'`, on 4.x, with policy tests that pin each deny.
 - [ ] Schemas come from metaschema; no second hand-written schema exists.

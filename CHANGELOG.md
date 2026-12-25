@@ -7,6 +7,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-25
+
+A minor release: the skills follow `@alexify/wrpc` 4.0, `@alexify/protoarray` 3.1 and
+`@alexify/migronaut` 3.0. They described wrpc 2.2, protoarray 2.1 and migronaut 2.5, and one example
+no longer started.
+
+### Changed
+
+- **Rights in wrpc are its `auth` policy, not a hook.** `auth.authorize` gets the validated args and
+  allows only with `true`, a procedure declares `auth: { authz }` in place of `meta.authz`, and the
+  policy is asked again while a feed or a `context.join` room lasts. `node-websocket-realtime`,
+  `node-access-control`, `alexis-libraries` and `js-local-first-sync` show it.
+- **A session's state is `{ id, roles }`**, not `{ user: { id, roles } }`: it is `context.principal`, and
+  `id` is what `revoke({ subject })` and `recheck({ subject })` name.
+- **Revocation crosses instances.** `node-crypto-auth` and `node-scaling-highload` said that a logout
+  reaches one instance. Under `auth` with a backplane it reaches all of them.
+- **A wire status is thrown as `new WrpcError(message, { code })`.** Of any other error wrpc reads only a
+  `code` from 400 to 599. `error-handling` says so.
+- **Rooms are joined again by the client on `'reconnect'`**, so the right is asked again. A re-join in
+  `onConnect` asks none.
+- **protoarray 3.1**: `ALX_ERR_ENCODE_*` and `ALX_ERR_DECODE_*` codes, `strings: 'utf8'`, and the official
+  codec `@alexify/wrpc/protoarray` in place of a hand-written one.
+- **migronaut 3.0**: `ALX_ERR_*` codes, the renamed environment variables, refused exports, `signal`
+  on the run methods, and `stop()` before `disconnect()`.
+
+### Fixed
+
+- **The session check before the `101`.** The `createGatedEngine` of `node-websocket-realtime` threw at
+  `register` on wrpc 4.0. A `handshake` hook of `wrpcFastify` replaces it.
+- **The rate limit of `wrpc-patterns.md`** was keyed by `context.client` and never limited HTTP, where
+  every request is a client of its own. It is keyed by the user or the address.
+- **What the skills said of wrpc**, each checked against 4.0.0:
+  - `output` is checked only under `validation: { output: true }`;
+  - the compilers are `validatorCompiler` and `serializerCompiler`, and `validation: { ajv }` is refused;
+  - a `timeout` aborts `context.signal`, and counts the hooks and the queue;
+  - `onRequest` gets no `args`, and `preSerialization` and `onSend` run for every value of a feed;
+  - an anonymous caller gets 401 under `auth`, and 403 without it;
+  - an `undefined` `cluster.secret` leaves the cluster unsigned without a word.
+- **wrpc beside a Fastify access guard.** Its routes declare no `config.access`, so the guard of
+  `node-access-control` refuses to start until their prefix is reviewed. Since 4.0 the guard and every
+  global hook also run on the WebSocket upgrade.
+
+### Upgrading from 1.2.0
+
+1. Move the Kerberos hook of a wrpc router into `auth: { authorize }`, and `meta.authz` into
+   `auth: { authz }`. Return `true` for `system/introspect`, and `false` where no `authz` is declared.
+2. Start sessions with `{ id, roles }` at the top of the state, and read `context.principal`. Sessions
+   already stored as `{ user }` need a new sign-in.
+3. Replace an `engine` wrapper that checks the session with `handshake: { preValidation }`.
+4. Mount a syncom unit as `{ ...unit, auth: { authorize: false } }`.
+5. Start each server once before a deploy: wrpc 4.0 refuses an option it does not know.
+6. Rename `MIGRONAUT_LOCK_TTL` and `MIGRONAUT_COLLECTION` to `MIGRONAUT_LOCK_TTL_SECONDS` and
+   `MIGRONAUT_MIGRATIONS_COLLECTION`.
+
 ## [1.2.0] - 2026-11-25
 
 A minor release: every error class takes `(message, options = {})`, as `Error` does, so an error
@@ -361,7 +415,8 @@ The releases of the project this one was copied from, up to the commit of the fo
 - Autodetect IDE dirs and link skills without a menu prompt
 - Prune stale symlinks on re-run after package update
 
-[unreleased]: https://github.com/Alexis-Technologies/metaskills/compare/v1.2.0...HEAD
+[unreleased]: https://github.com/Alexis-Technologies/metaskills/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/Alexis-Technologies/metaskills/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/Alexis-Technologies/metaskills/compare/v1.1.2...v1.2.0
 [1.1.2]: https://github.com/Alexis-Technologies/metaskills/compare/v1.1.1...v1.1.2
 [1.1.1]: https://github.com/Alexis-Technologies/metaskills/compare/v1.1.0...v1.1.1

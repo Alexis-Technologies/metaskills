@@ -139,7 +139,7 @@ Code and details: [references/distributed-state.md](references/distributed-state
 - Backplane delivery is **at-most-once**. Rooms say what happens now. A client that must not miss a
   value resumes through tracked subscriptions and an event log.
 - Set a stable `instanceId` from the platform (no dots), `cluster: { secret }`, ACL the broker, and
-  wire `healthy` into readiness.
+  wire `healthy` into readiness. A logout, `revoke` and `recheck` cross the backplane under `auth`.
 
 Details: [references/wrpc-cluster.md](references/wrpc-cluster.md).
 

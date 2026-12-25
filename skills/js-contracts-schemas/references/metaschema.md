@@ -117,5 +117,6 @@ A declarative contract next to a method is a useful default for any transport:
 | `deprecated` | mark old methods before removal |
 | `caption`, `description`, `examples` | docs and generated tests |
 
-In wrpc these map to `procedure({ input, output, timeout, queue, meta, handler })`. Roles go in a
-`preValidation` hook, since `access` there only gates on a session (`alexis-libraries`).
+In wrpc these map to `procedure({ input, output, timeout, queue, meta, auth, handler })`. Rights go in
+`auth: { authz }`, since `access` there only gates on a session. `returns` is checked only under
+`validation: { output: true }` (`alexis-libraries`).

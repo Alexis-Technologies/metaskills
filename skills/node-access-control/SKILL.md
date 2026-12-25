@@ -11,7 +11,7 @@ an audit trail. Never hand-write an RBAC table or scatter role checks through ha
 
 |             | Library `@alexify/*`                    | App (`auth8`)                                      |
 | ----------- | --------------------------------------- | -------------------------------------------------- |
-| Enforcement | Takes an injected `authorize` callback  | Fastify hook, wrpc `preValidation` hook            |
+| Enforcement | Takes an injected `authorize` callback  | Fastify hook, wrpc `auth` policy                   |
 | Policies    | None of its own                         | `ResourcePolicy`, `DerivedRoles` in a package      |
 | Data checks | Caller's concern                        | Repository of the DAL, filter from `planResources` |
 
@@ -32,8 +32,8 @@ upgrade, because 4.0 changed conflict resolution.
 - **Deny by default.** Every route and procedure declares its rule, and one without a declaration is
   refused. Anonymous access is an explicit `public`. Kerberos itself denies when no policy or rule
   matches.
-- Declare access as metadata next to the endpoint and enforce it in one place: a Fastify hook or a
-  wrpc router hook. Handlers never parse tokens or cookies.
+- Declare access as metadata next to the endpoint and enforce it in one place: a Fastify hook or the
+  `auth` policy of a wrpc router. Handlers never parse tokens or cookies.
 - Application code asks for an action on a resource (`patient`, `update`), never for a role name.
   Roles appear only in policies.
 - Two levels of checks:
@@ -48,13 +48,14 @@ upgrade, because 4.0 changed conflict resolution.
 
 ### wrpc: `access` is not authorization
 
-The default is `access: 'session'`: an anonymous caller gets 403, but **every authenticated session is
+The default is `access: 'session'`: an anonymous caller is refused, but **every authenticated session is
 admitted**, whatever its role. Any value other than `'public'` or `'session'` throws when the procedure
-is built, and wrpc has no roles. So authorization must run in a router-level `preValidation` hook,
-which covers calls, subscriptions and inbound events. The hook is in the patterns below.
+is built, and wrpc has no roles. So authorization runs in the `auth` policy of the router or the server,
+which covers calls, subscriptions and inbound events. The policy is in the patterns below.
 
-A subscription is authorized when it starts, never per value. When a role is revoked, end the
-subscription or the session (see `node-crypto-auth`).
+Under `auth` a running subscription and a `context.join` room are asked again every `revalidate` (60 s).
+When a role changes, call `recheck({ subject })` to ask now, or `revoke({ subject })` to end the
+sessions. A right checked in a hook is asked once and outlives the role.
 
 ### Choosing a model
 
@@ -187,34 +188,26 @@ const kerberos = new Kerberos(policies, derivedRoles, { onError: 'deny' });
 The auditor can `read` and `audit`, and is denied `update` and `delete`. `jsep` is a dependency of the
 app, injected into the codec.
 
-### wrpc: fail-closed authorization hook
+### wrpc: fail-closed authorization policy
 
 ```js
-// wrpc's numeric wire status: the one exception to `ALX_ERR_` codes
-const forbidden = () => {
-  const error = new Error('Forbidden');
-  error.code = 403;
-  return error;
+const preAuthorize = async (context, principal, authz) => {
+  if (context.method === 'system/introspect') return true;
+  if (!authz?.resource || !authz.action) return false; // no rule, no access
+  const { id, roles } = principal; // the session's state
+  const resource = { id: authz.resource, kind: authz.resource, attr: {} };
+  return kerberos.isAllowed({ principal: { id, roles }, resource, action: authz.action });
 };
 
-const authorize = async (context) => {
-  if (context.procedure.access === 'public') return;
-  const authz = context.procedure.meta.authz;
-  if (!authz) throw forbidden();
-  const { id, roles } = context.session.state.user;
-  const principal = { id, roles };
-  const resource = { id: authz.id ?? authz.resource, kind: authz.resource, attr: {} };
-  const isAllowed = await kerberos.isAllowed({ principal, resource, action: authz.action });
-  if (!isAllowed) throw forbidden();
-};
-
-const meta = { authz: { resource: 'patient', action: 'use' } };
-const units = { patient: { update: procedure({ meta, handler: updateHandler }) } };
-const router = defineRouter(units, { hooks: { preValidation: authorize } });
+const auth = { authz: { resource: 'patient', action: 'use' } };
+const units = { patient: { update: procedure({ auth, handler: updateHandler }) } };
+const router = defineRouter(units, { auth: { preAuthorize } });
 ```
 
-The hook passes no record attributes, so it can only answer the boundary question. A procedure with
-no `meta.authz` is refused for every session, including a bare function.
+Only `true` allows. `preAuthorize` has no record, so it answers the boundary question, before the payload
+is parsed. A question about the record belongs in `authorize(context, principal, authz, args)`, which
+gets the validated args, or in the service below. A procedure with no `authz` is refused for every
+session, including a bare function.
 
 ### Record and field checks in a service
 
@@ -286,6 +279,7 @@ const updatePatient = async ({ kerberos, patients, journal, transaction }, user,
 - A hook that sets `request.isAllowed` for a later hook to read: a reordering disables the check.
   Attach the rule to the route and fail closed.
 - Relying on wrpc `access: 'session'` as authorization, or on `access: 'admin'`, which throws.
+- A right checked in a wrpc hook: a running feed is never asked again.
 - A deny rule on one role expected to override another role's allow.
 - Allow by default: new endpoints are open until someone remembers to add a check.
 - Trusting `tenantId`, `userId` or `role` from the body, the query or a client-readable token.
@@ -298,7 +292,7 @@ const updatePatient = async ({ kerberos, patients, journal, transaction }, user,
 ## Checklist
 
 - [ ] Every route and procedure declares access; missing means refused; public ones are reviewed
-- [ ] wrpc has a router-level `preValidation` authorization hook
+- [ ] wrpc has an `auth` policy that refuses a procedure with no `authz`
 - [ ] Kerberos 4.x with `onError: 'deny'`
 - [ ] Code references actions, not role names
 - [ ] No action implies another; the auditor has no write action

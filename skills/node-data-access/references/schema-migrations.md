@@ -319,6 +319,6 @@ const moveRegion = (orders, customerId) =>
 
 A conflict throws `RevisionConflictError` with `context.reason` of `conflict`, `not-found` or
 `unknown`. Retry only a pure read-decide-write: a retry after a user edit would overwrite that edit,
-so answer 409 there. The versioning API is marked experimental in migronaut 2.5.
+so answer 409 there. The versioning API is marked experimental in migronaut 3.0.
 
 Related skills: `js-contracts-schemas`, `alexis-libraries`

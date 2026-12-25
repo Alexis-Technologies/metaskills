@@ -86,47 +86,42 @@ metaschema beside them is planned; until it ships, use them as they are.
 
 ## In a wrpc procedure
 
-wrpc checks one thing itself: a call without a session is refused unless the procedure is `public`.
-Everything finer is a hook. Run Kerberos in `preValidation`, which runs for calls, subscriptions and
-inbound events, after the session gate and before input validation. Make the hook fail closed, so a
-procedure that declares no rule is refused:
+`access` checks one thing: whether there is a session. Everything finer is the `auth` policy of wrpc
+4.0. Run Kerberos in its `authorize`, which is asked for calls, subscriptions and inbound events once
+the args are validated. Only `true` allows. Make it fail closed, so a procedure that declares no rule is
+refused:
 
 ```js
-const SELF_AUTHORIZED = new Set(['system/introspect']);
-
-// wrpc sends the numeric `code` of a thrown error as the wire status. A string code such as
-// `ALX_ERR_FORBIDDEN` would reach the client as 500, so a hook keeps the wire code.
-const forbidden = () => {
-  const error = new Error('Forbidden');
-  error.code = 403;
-  return error;
-};
-
-const authorize = async (context) => {
-  const { procedure, session, method } = context;
-  if (procedure.access === 'public' || SELF_AUTHORIZED.has(method)) return;
-  const authz = procedure.meta.authz;
-  if (!authz) throw forbidden();
-  const { id, roles } = session.state.user;
-  const principal = { id, roles };
-  const resource = { id: authz.id ?? authz.resource, kind: authz.resource, attr: {} };
-  const isAllowed = await kerberos.isAllowed({ principal, resource, action: authz.action });
-  if (!isAllowed) throw forbidden();
+const authorize = async (context, principal, authz) => {
+  if (context.method === 'system/introspect') return true;
+  if (!authz?.resource || !authz.action) return false;
+  const { id, roles } = principal;
+  const resource = { id: authz.resource, kind: authz.resource, attr: {} };
+  return kerberos.isAllowed({ principal: { id, roles }, resource, action: authz.action });
 };
 
 const handler = async () => loadReport();
-const meta = { authz: { resource: 'report', action: 'read' } };
-const units = { report: { read: procedure({ meta, handler }) } };
-const router = defineRouter(units, { hooks: { preValidation: authorize } });
+const auth = { authz: { resource: 'report', action: 'read' } };
+const units = { report: { read: procedure({ auth, handler }) } };
+const router = defineRouter(units, { auth: { authorize } });
 ```
 
-Checked over a real WebSocket: a `USER` session gets 403 on the guarded and on an undeclared
-procedure, an `ADMIN` session passes the guarded one.
+- `principal` is the session's state, so start sessions with `{ id, roles }` at its top level.
+- A rule about a record reads the fourth argument, the validated `args`, and loads the record. What it
+  leaves on `context.state` the handler can use.
+- A question that needs no args belongs in `preAuthorize(context, principal, authz)`, asked before the
+  payload is parsed.
+- With `onError: 'deny'` a failing condition is a `403`. An `authorize` that throws is a `503`
+  `undecided`, never a yes.
+- Both are asked again while a feed or a `context.join` room lasts, and at once after
+  `recheck({ subject })`. A hook is asked once, so keep rights out of hooks.
 
-`system/introspect` has no `meta.authz`, so without the exemption `client.load()` gets 403 under
-`introspection: 'session'`. A mounted syncom unit has none either: a service that mounts one also
-returns early on `method.startsWith('syncom/')`, because the unit's own `authorize` and
-`authorizeWrite` decide. The full hook is in `node-websocket-realtime`.
+Checked over a real WebSocket: a `USER` session gets 403 on the guarded and on an undeclared
+procedure, an `ADMIN` session passes the guarded one, and an anonymous caller gets 401.
+
+`system/introspect` passes the policy too: without that line `client.load()` gets 403. A mounted
+syncom unit declares no `authz`. Mount it as `{ ...unit, auth: { authorize: false } }`, because its own
+`authorize` and `authorizeWrite` decide. The full service is in `node-websocket-realtime`.
 
 ## List endpoints: query plans
 

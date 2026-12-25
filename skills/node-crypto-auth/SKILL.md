@@ -85,9 +85,9 @@ More code: [references/sessions.md](references/sessions.md) (revocable tokens, O
   token on sign-in and on privilege change (session fixation). Revoke all of an account's sessions on
   password change.
 - Limit concurrent sessions per account and per IP.
-- **Live connections need revocation too.** In wrpc, `finalizeSession()` ends the session on this
-  instance only. Other instances keep their copy until the client reconnects, so publish the
-  revocation over the cluster or the rooms backplane.
+- **Live connections need revocation too.** In wrpc with an `auth` policy and a backplane, a logout
+  ends its token on every instance, and `revoke({ subject })` ends every session of an account. Without
+  `auth`, `finalizeSession()` reaches this instance only.
 - To reject forged tokens before a storage lookup, append an HMAC tag (`key.tag`). This is a cheap DoS
   filter, not authentication.
 

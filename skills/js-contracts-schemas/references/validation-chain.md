@@ -2,8 +2,8 @@
 
 One `@alexify/metaschema` definition, every consumer generated from it. The code below ran on
 Node.js 24 with metaschema 3.4.0, Fastify 5.8, Ajv 8.20, TypeBox 0.34, `@fastify/swagger` 9.7,
-wrpc 2.2.0, the mongodb 7.3 driver and vee-validate 4.15. Its metaschema calls ran again on 4.0.0,
-which changed the codes metaschema throws and nothing a consumer reads.
+the mongodb 7.3 driver and vee-validate 4.15. Its metaschema calls ran again on 4.0.0, which changed
+the codes metaschema throws and nothing a consumer reads, and the wrpc row on wrpc 4.0.0.
 
 ## The shared contract
 
@@ -228,7 +228,8 @@ A `Schema` is a Standard Schema, so it goes straight into `input` and `output`:
 const signUp = procedure({ access: 'public', input: SignUp, handler: createAccount });
 ```
 
-A failure answers code 400 with `error.details.issues`. Defaults reach the handler. An `exception`
+Bad input answers code 400 with `error.details.issues`. Defaults reach the handler. `output` is checked
+only where a level sets `validation: { output: true }`, and then a bad result is a 500. An `exception`
 issue, from a `validate` that threw, carries the thrown text (a driver's error) as its message: map
 it to 500 or a generic text at the boundary.
 

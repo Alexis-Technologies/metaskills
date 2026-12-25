@@ -1,8 +1,8 @@
 # wrpc across instances
 
-What `@alexify/wrpc` 2.2 offers once more than one process serves realtime traffic. Checked on Node.js
-24 with two `Server` instances over `MemoryBackplane`, and over `createRedisAdapter` and
-`createRedisSessionStore` with an ioredis-shaped fake. A real Redis was not available.
+What `@alexify/wrpc` 4.0 offers once more than one process serves realtime traffic. Checked on Node.js
+24 with two instances over `MemoryBackplane`, and `createRedisSessionStore` with an ioredis-shaped
+fake. `createRedisAdapter` ran over such a fake on 2.2 only. A real Redis was not available.
 
 ## Wiring
 
@@ -13,7 +13,7 @@ const { createRedisAdapter, createRedisSessionStore } = require('@alexify/wrpc/s
 
 const redis = new Redis(process.env.REDIS_CACHE_URL);
 const backplane = createRedisAdapter({ pub: redis });
-const store = createRedisSessionStore({ client: redis, ttl: 24 * 3600_000 });
+const store = createRedisSessionStore({ client: redis, ttl: 24 * 3600_000, subjects: true });
 const instanceId = process.env.INSTANCE_ID;
 const cluster = { secret: process.env.WRPC_CLUSTER_SECRET };
 
@@ -24,6 +24,10 @@ const server = new Server({ router, backplane, instanceId, cluster, sessions: { 
   so close it yourself after the server.
 - In Fastify the same options go to `register(wrpcFastify, { router, backplane, ... })`, and the core
   is `fastify.wrpc`.
+- **An `undefined` `cluster.secret` leaves the cluster unsigned without a word.** An empty string or a
+  `Buffer` is a `ConfigError`. Require the variable in the schema of `node-config`.
+- `subjects: true` lets `revoke({ subject })` delete the rows of an account, for two more commands a
+  write.
 - `instanceId` must be stable and must not contain a dot: a client id is `<instanceId>.<generated>`.
 - Use `new MemoryBackplane()` from `@alexify/wrpc/scaling` to test several instances in one process.
 
@@ -70,6 +74,26 @@ const { answers, errors, incomplete } = await server.cluster.ask('stats');
   `cluster: { rooms: (room) => !room.startsWith('user:') }`.
 - Without a backplane every operation degrades to its local half, so code does not branch on the
   deployment.
+
+Under an `auth` policy, sessions and rights cross the cluster too:
+
+```js
+await server.rpc.revoke({ subject: user.id }); // sign out everywhere: { rows }
+await server.rpc.revoke({ subject: user.id, except: token }); // the other devices
+await server.rpc.recheck({ subject: user.id }); // a role changed: ask feeds and rooms again
+
+const returns = { type: 'object', required: ['url'] };
+const rule = { identity: 'principal', authz: { resource: 'report', action: 'export' } };
+server.cluster.respond('reports/export', exportReport, { schema: { returns }, auth: rule });
+await context.server.cluster.ask('reports/export', { month }, { as: context });
+```
+
+- An instance that was off the backplane when the command was said does not hear it. It notices at its
+  next `revalidate` (60 s). Instances before 4.0 ignore both commands.
+- An `ask` runs as the asking node unless the responder sets `identity: 'principal'`, which needs
+  `cluster.secret` and checks the caller's rights on the answering node. A refusal is an entry in
+  `errors`, not a rejection.
+- A `schema` needs the `validatorCompiler` of the server.
 
 ## Guarantees
 

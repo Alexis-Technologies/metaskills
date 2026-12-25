@@ -1,7 +1,7 @@
 # @alexify/migronaut
 
 MongoDB migrations with single-file runs, real rollbacks, dry runs, an atomic lock, checksums and
-declared collections. Version 2.5.0, tag `v2.5.0`, **Node.js 22.18+**, no runtime dependencies.
+declared collections. Version 3.0.0, tag `v3.0.0`, **Node.js 22.18+**, no runtime dependencies.
 Peers: `mongodb` >= 5, and `mongoose` >= 7 as an optional one.
 
 | Entry | Holds |
@@ -40,7 +40,9 @@ module.exports = {
 TypeScript, ESM and CommonJS all load. The context holds `db`, `client`, `session` (in a
 transaction), `signal`, `logger`, `run`.
 
-`up` and `down` are both required: a file without one throws `MigrationInvalidExportError`.
+`up` and `down` are both required: a file without one throws `MigrationInvalidExportError`
+(`ALX_ERR_MIGRATION_INVALID_EXPORT`). Since 3.0 so does an export of the wrong kind
+(`useTransaction: 'true'`) or a mistyped one (`useTransactions`), which 2.x ignored.
 
 ```js
 const up = async ({ db, session }) => {
@@ -75,9 +77,31 @@ try {
 | `status()`, `list(filter)`, `audit()` | read-only state |
 | `converge()`, `convergeHistory()` | bring declared collections to their state |
 | `lockInfo()`, `forceUnlock()` | the deploy lock |
-| `stop(reason?)` | stop after the current migration |
+| `stop(reason?, { cause })` | stop after the current migration |
 
-Configuration precedence: CLI flags, environment, config file, defaults.
+`up`, `down`, `redo`, `baseline`, `import` and `converge` take a `signal`, which stops a run as `stop()`
+does. Stop the run and await it before `disconnect()`: under a run in flight it rejects with
+`ALX_ERR_RUN_IN_FLIGHT`.
+
+Configuration precedence: CLI flags, environment, config file, defaults. A variable is `MIGRONAUT_` and
+the option's name (`MIGRONAUT_LOCK_TTL_SECONDS`, `MIGRONAUT_MIGRATIONS_COLLECTION`), except
+`MIGRONAUT_DB` for `dbName`. The 2.x names `MIGRONAUT_LOCK_TTL` and `MIGRONAUT_COLLECTION` are refused.
+
+## Errors
+
+Every error is a `MigronautError` with a `code` (`ALX_ERR_*` since 3.0), a `context` and, where one was
+given, a `cause`. The classes take `(message, { cause, context })`. Match on `code`, also in `--json` and
+in the keys of `EXIT_CODES`. The exit numbers of 2.x did not change.
+
+| Code | Meaning |
+| --- | --- |
+| `ALX_ERR_LOCK_ALREADY_HELD` | another run holds the deploy lock |
+| `ALX_ERR_CHECKSUM_MISMATCH` | an applied migration was edited |
+| `ALX_ERR_MIGRATION_LOAD_FAILED` | the file does not load. `cause` is what the loader threw |
+| `ALX_ERR_DATABASE_OPERATION_FAILED` | a driver error ended the run |
+| `ALX_ERR_RUN_IN_FLIGHT` | a second run, or `disconnect()`, on a busy kit |
+
+A failure after some migrations were applied carries them in `context.results`.
 
 ## Validators from the model
 
