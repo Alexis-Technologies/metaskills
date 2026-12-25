@@ -34,6 +34,9 @@ await app.register(accounts, deps); // a module: its facade, and routes that dec
 - The implicit `HEAD` route of a `GET` carries the same `config`, so it is
   guarded too.
 - A 404 has no route config, so the guard skips it through `request.is404`.
+- The routes of `wrpcFastify` declare no `access` either. Mark their prefix the way
+  `/docs` is below: wrpc's own `auth` policy decides there. Since wrpc 4.0 the
+  guard also runs on the WebSocket upgrade, which is a request to that prefix.
 - A compiler, an error handler and hooks are per encapsulation context: register
   them through `fastify-plugin`.
 - A third-party plugin that adds routes (Swagger UI) has no option for
@@ -65,8 +68,8 @@ fastify.get('/me/sessions', { config: { access: 'session' } }, async (request) =
 
 A queue worker or a CLI calls the module through one dispatcher with the same
 access decision as the guard. A `@alexify/wrpc` procedure already has it:
-`access` defaults to `'session'`, and any value but `'public'` or `'session'`
-throws.
+`access` defaults to `'session'`, any value but `'public'` or `'session'`
+throws, and rights are its `auth` policy (`node-access-control`).
 
 ```ts
 // shared/app/dispatcher.ts

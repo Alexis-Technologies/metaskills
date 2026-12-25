@@ -175,13 +175,20 @@ Tokens in URLs leak through logs, `Referer`, browser history and proxies.
 
 ## wrpc sessions
 
-- `context.client.startSession(undefined, data)` creates a session. Over HTTP it also sends the
-  cookie; over a WebSocket it does not, so log in over HTTP if the session must survive a reconnect.
+- `context.client.startSession(undefined, { id, roles, expiresAt })` creates a session. Its state is the
+  principal of later calls, `id` is the subject of a revocation, and `expiresAt` (epoch ms) is the
+  absolute lifetime under `auth`. Over HTTP it also sends the cookie; over a WebSocket it does not, so
+  log in over HTTP if the session must survive a reconnect.
 - Set `sessions.cookie.secure` and `sameSite` for production, and replace `MemorySessionStore`.
 - `context.session.state` writes through on top-level assignment only. Reassign a nested branch.
-- `finalizeSession()` ends the session on every connection **of this instance**. Connections on other
-  instances keep their copy until they reconnect or your app tells them, over the cluster or the
-  rooms backplane.
+- Set an `auth` policy (`auth: { authorize }`). Then every call checks the identity, not only the
+  handshake, and answers 401 with `details.reason`: `missing`, `invalid`, `expired` or `revoked`.
+- `finalizeSession()` ends the session of its own token, on every instance under `auth` with a
+  backplane. Without `auth` it reaches this instance only.
+- `server.rpc.revoke({ subject, except })` signs an account out everywhere, or on its other devices. The
+  rows go only where the store can find them: `createRedisSessionStore({ client, subjects: true })`.
+- `server.rpc.recheck({ subject })` applies a changed role to running feeds and rooms at once. Without
+  it they notice within `revalidate` (60 s).
 - A store failure answers 503, not 403.
 
 ## Authentication subsystem

@@ -190,17 +190,17 @@ const { schema } = require('./schema.js');
 const createHost = async ({ path, engine }) => {
   const db = await createDatabase({ path, schema, engine });
   const unit = db.sync.unit({
-    authorize: (context) => Boolean(context.session?.state.user), // access stays 'session'
+    authorize: ({ session }) => session?.state.id !== undefined, // access stays 'session'
     authorizeWrite: ({ op }) => op.type !== 'delete', // op.actor is the writer's own claim
   });
-  return { db, unit }; // mount as defineRouter({ syncom: unit }, { hooks })
+  return { db, unit: { ...unit, auth: { authorize: false } } }; // for defineRouter({ syncom: unit })
 };
 
 module.exports = { createHost };
 ```
 
-A router-level fail-closed Kerberos hook refuses the unit, whose procedures declare no rule. Exempt
-`syncom/` in that hook, as `node-websocket-realtime` shows: `authorize` and `authorizeWrite` decide.
+A fail-closed wrpc `auth` policy refuses the unit, whose procedures declare no rule. With
+`authorize: false` the unit's own `authorize` and `authorizeWrite` decide.
 
 ```js
 // board.js

@@ -37,7 +37,9 @@ const main = async () => {
 - `@alexify/syncom/all` is the core with every plugin registered. Plugins are per database.
 - Storage engines: files, OPFS, IndexedDB (`/idb`), SQLite (`/sqlite`), MongoDB (`/mongodb`), memory.
 - Schemas: a metaschema model, or any Standard Schema, validates writes.
-- Transport is injected. `@alexify/syncom/wrpc` takes a `WrpcClient` you create.
+- Transport is injected. `@alexify/syncom/wrpc` takes a `WrpcClient` you create. Its own tests run on
+  wrpc 3.1. A push through a unit mounted on wrpc 4.0 was checked here: under an `auth` policy mount it
+  as `{ ...unit, auth: { authorize: false } }`, or every node is refused with 403.
 
 ## Known limits (from its README)
 

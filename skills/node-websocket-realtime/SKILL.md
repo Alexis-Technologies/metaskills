@@ -38,7 +38,8 @@ Default positions and why:
   Do not choose by echo benchmarks: measure memory, CPU and `performance.eventLoopUtilization()`.
 - Do not write protocol code in product projects. A framing parser is system code and belongs in a
   tested library. wrpc has its own RFC 6455 engine and no dependencies.
-- JSON is the default. Binary protocols are harder to parse and often save little. Measure first.
+- JSON is the default. `protoarrayCodec()` from `@alexify/wrpc/protoarray` on both ends shortens the
+  packets and is negotiated per connection. Measure first.
 - Business logic must not know which transport delivered a call. A wrpc procedure already runs the
   same over WebSocket, HTTP and SSE. Keep `context` in the Presentation layer and pass plain values
   to the Application layer.
@@ -47,22 +48,23 @@ Default positions and why:
 
 ### Connection setup and authentication
 
-- Serve HTTP and WebSocket on one port. `wrpcFastify` attaches to `fastify.server`. Unknown upgrade
-  paths are refused with a status.
+- Serve HTTP and WebSocket on one port. Under `wrpcFastify` the upgrade is a request to one route
+  (`ws.path`, or `basePath`): the app's global hooks run on it, and other paths are refused.
 - **Set `cors.origins`.** Without it the upgrade accepts any origin, and browsers do not apply the
   same-origin policy to WebSocket (Cross-Site WebSocket Hijacking). `Origin` is not authentication:
   a request with no `Origin` passes, since non-browser clients may omit or forge it.
-- **Authenticate before the `101`** when anonymous sockets have no purpose. `ws.verifyClient` is
-  synchronous and **replaces** the default Origin and path gate, so do an async check through a
-  manual upgrade (pattern below). Answer `401` for no session, `503` when the store fails.
+- **Authenticate before the `101`** when anonymous sockets have no purpose, in a `handshake` hook
+  (pattern below): `401` for no session, `503` when the store fails. `ws.verifyClient` is synchronous
+  and **replaces** the default Origin gate.
 - A connection that must reach a public `auth/signIn` stays open but can call only `public`
   procedures. Give it a deadline to authenticate.
 - Browsers cannot set headers on `new WebSocket()`. Use an `HttpOnly`, `SameSite` session cookie, set
   by a login **over HTTP**: `startSession` over a socket sets no cookie and dies with the connection.
   With a bearer token use `bearerTransport()` and `bearerAuth()` from `@alexify/wrpc/auth`. Never put
   a long-lived token in the URL, because proxies log it.
-- Tokens are opaque and revocable on the server. `finalizeSession()` ends a session on this instance
-  at once. Another instance holds its copy until reconnect or until told over the cluster.
+- Tokens are opaque and revocable on the server. Under `auth` and a backplane a logout ends its
+  token on every instance, and `revoke({ subject })` ends all sessions of a user. Without `auth` a
+  logout stays on its instance.
 - Lower the limits for untrusted connections: `ws.maxBuffer` (100 MiB by default, far too high),
   `maxCalls` (1000), `maxSubscriptions` (256), `maxBatch` (128), a per-procedure `queue` and
   `timeout`, and a rate-limit hook on `onRequest`.
@@ -71,13 +73,13 @@ Default positions and why:
 
 ### Authorization
 
-- wrpc has two access values. `'public'` runs for anyone. `'session'`, the default, is `403` for an
-  anonymous caller and **admits every signed-in user**. Any other value throws at build.
-- Per-resource authorization is `@alexify/kerberos` in a router-level hook that **fails closed**: a
-  procedure with no declared rule is refused (pattern below). Never rely on the access value alone.
-- Run it in `preHandler` when the rule reads `args`, which are validated there. It also guards
-  subscriptions and inbound events at setup. A running feed is **not** rechecked, so disconnect the
-  client when a permission is revoked.
+- wrpc has two access values. `'public'` runs for anyone. `'session'`, the default, **admits every
+  signed-in user**. Any other value throws at build.
+- Per-resource authorization is `@alexify/kerberos` in the `auth` policy: `authorize` gets the
+  validated args and allows only with `true`, so a procedure that declares no `authz` is refused.
+- Under `auth` identity is checked on every call (`401`), then the right (`403`). Feeds and
+  `context.join` rooms are asked again every `revalidate` (60 s). Call `recheck({ subject })` when a
+  role changes. A right checked in a hook is asked once.
 - Never branch an access decision on `client.meta`: the client declares it.
 
 ### Protocol and validation
@@ -85,13 +87,14 @@ Default positions and why:
 - wrpc owns the envelope (`call`, `callback`, `event`, `subscribe`, `data`, `end`, `ping`). Packet
   shapes are in `references/wrpc-patterns.md`.
 - Validate with `@alexify/metaschema`: a `Schema` is a Standard Schema and goes straight into `input`
-  and `output`. A failure answers `400` with `error.details.issues`. See `js-contracts-schemas`.
-- wrpc reads only a **numeric** `error.code`: its wire status, the exception to `ALX_ERR_` codes. A
-  domain error with `code: 'ALX_ERR_FORBIDDEN'` reaches the client as `500`. Map domain codes at the
-  procedure boundary (`error-handling`).
+  and `output`. Bad input answers `400` with `error.details.issues`. `output` is checked only under
+  `validation: { output: true }`. See `js-contracts-schemas`.
+- Throw `new WrpcError(message, { code: 404 })`: a **numeric** `code` is the wire status, the exception
+  to `ALX_ERR_` codes. A domain error with `code: 'ALX_ERR_FORBIDDEN'` reaches the client as `500`. Map
+  domain codes at the procedure boundary (`error-handling`).
 - A 5xx message is replaced with the status text. Never set `expose` on an internal error.
-- Give each call a `timeout`. It rejects the caller and does not stop the handler, so watch
-  `context.signal`.
+- Give each call a `timeout`. It answers `408` and aborts `context.signal`, which the handler must
+  watch: nothing else stops it.
 - Render received text with `textContent`, never `innerHTML`.
 
 ### Heartbeat and dead peers
@@ -109,8 +112,8 @@ Default positions and why:
   thundering herd after a deploy. The attempt counter resets only after `reconnect.stableAfter`.
 - After reconnect, in this order: session (cookie, bearer header or the `authenticate` hook), then
   subscriptions from the last event id, then units. The `authenticate` hook runs before the restore.
-- **Rooms are not restored.** A reconnect is a new server-side client. Keep memberships in the
-  session and re-join in the `onConnect` hook. Dispatch waits for it.
+- **Rooms are not restored.** A reconnect is a new server-side client. Call the `join` procedure again
+  on `'reconnect'`, so the right is asked again. A re-join in `onConnect` asks none.
 - Never replay calls that were already sent: the server may have executed them. wrpc rejects them.
   Use the opt-in `retry` only for idempotent calls, or send a client-generated operation id that the
   server deduplicates.
@@ -119,8 +122,9 @@ Default positions and why:
 
 ### Rooms and broadcasting
 
-- Use `client.join(room)` and `server.to(room).except(client).emit('unit/name', data)`. The registry
-  owns both directions and releases a client on disconnect. A broadcast is serialized once.
+- Use `context.join(room)` and `server.to(room).except(client).emit('unit/name', data)`. The room is
+  left on disconnect, and under `auth` when the user's session or right ends. `client.join` outlives
+  both. A broadcast is serialized once.
 - `to()` with an empty list reaches nobody. `emit()` returns the **local** recipient count.
 - One user has many tabs and devices. Address a user through a room such as `user:<id>`, never a
   `Map<userId, socket>`.
@@ -156,7 +160,7 @@ inside messages as numeric codes.
 | 1009 | Message too big | Engine, over `maxBuffer` or `maxPayload` |
 | 1011 | Internal error | Engine |
 | 1012 | Service restart | Own `ws` servers. wrpc drains with 1001 |
-| 1013 | Try again later (overload) | Own `ws` servers |
+| 1013 | Try again later (overload) | `acceptRpc: false`, own `ws` servers |
 | 3000-4999 | Application-defined | Yours |
 
 - Browser and Node clients may call `close()` only with `1000` or `3000-4999`.
@@ -192,71 +196,41 @@ The full service, run over real sockets, is in `references/wrpc-patterns.md`.
 ### Fail-closed authorization with Kerberos
 
 ```js
-const SELF_AUTHORIZED = new Set(['system/introspect', 'auth/signOut']);
-
-const forbidden = () => {
-  const error = new Error('Forbidden');
-  error.code = 403;
-  return error;
-};
-
-const authorize = async (context, args) => {
-  const { procedure, session, method } = context;
-  if (procedure.access === 'public' || SELF_AUTHORIZED.has(method)) return;
-  if (method.startsWith('syncom/')) return; // the unit's own authorize and authorizeWrite decide
-  const authz = procedure.meta.authz;
-  if (!authz) throw forbidden();
-  const { id, roles } = session.state.user;
-  const attr = authz.load ? await authz.load(args) : {};
-  const resourceId = authz.id ? authz.id(args) : authz.resource;
-  const resource = { id: resourceId, kind: authz.resource, attr };
-  const principal = { id, roles };
-  const isAllowed = await kerberos.isAllowed({ principal, resource, action: authz.action });
-  if (!isAllowed) throw forbidden();
+const authorize = async (context, principal, authz, args) => {
+  if (context.method === 'system/introspect') return true; // or load() gets 403
+  if (authz?.resource !== 'room' || !authz.action) return false; // no rule, no access
+  const attr = { members: await rooms.members(args.room) };
+  const resource = { id: args.room, kind: 'room', attr };
+  const { id, roles } = principal; // the session's state: startSession(undefined, { id, roles })
+  return kerberos.isAllowed({ principal: { id, roles }, resource, action: authz.action });
 };
 
 const send = procedure({
   input: SendMessage, // a metaschema Schema
   timeout: 5000,
-  meta: { authz: { resource: 'room', action: 'send', id: (args) => args.room, load: loadRoom } },
+  auth: { authz: { action: 'send' } },
   handler: withDomainErrors(sendMessage),
 });
 
-const router = defineRouter({ chat: { send } }, { hooks: { preHandler: authorize } });
+const router = defineRouter({ chat: { auth: { authz: { resource: 'room' } }, send } });
 ```
 
-Both exemptions are required: without them `client.load()` gets `403` under
-`introspection: 'session'`, and a mounted syncom unit refuses every node.
+A procedure any session may call says `auth: { authorize: false }`. Mount a syncom unit the same way,
+`{ ...unit, auth: { authorize: false } }`, or it refuses every node.
 
 ### Session check before the `101`
 
 ```js
-const createGatedEngine = (hasSession) => {
-  const engine = createNodeEngine(); // from @alexify/wrpc/engine
-  const attach = ({ server, ...options }) => {
-    const source = engine.attach(options);
-    const onUpgrade = async (req, socket, head) => {
-      socket.on('error', () => socket.destroy());
-      try {
-        const isAllowed = await hasSession(req);
-        if (socket.destroyed) return;
-        if (isAllowed) source.handleUpgrade(req, socket, head); // runs the Origin and path gate
-        else refuseUpgrade(socket, 401, 'Unauthorized');
-      } catch {
-        refuseUpgrade(socket, 503, 'Service Unavailable');
-      }
-    };
-    server.on('upgrade', onUpgrade);
-    return source;
-  };
-  return { ...engine, attach };
+const requireSession = async ({ headers, url }) => {
+  const token = fastify.wrpc.sessions.transport.read({ headers, url });
+  const state = token ? await readSession(token) : null; // throws a 503 when the store fails
+  if (!state) throw new WrpcError('Unauthorized', { code: 401, statusCode: 401 });
 };
 
-await fastify.register(wrpcFastify, { router, engine, cors, sessions, ws, drain: 10000 });
+const handshake = { preValidation: requireSession };
+const auth = { authorize, revalidate: 30000 };
+await fastify.register(wrpcFastify, { router, auth, handshake, cors, sessions, ws, drain: 10000 });
 ```
-
-`hasSession` reads the token with `fastify.wrpc.sessions.transport.read({ headers, url })` and looks
-it up in `sessions.store`, so it follows whichever carrier the server uses.
 
 ### A feed that resumes
 
@@ -294,6 +268,7 @@ work on a `WrpcClient`: wrap `client.on` in a promise.
 ## Anti-patterns
 
 - A procedure guarded only by `access: 'session'`: every signed-in user can call it.
+- A right checked in a hook, or a user's room joined with `client.join`: neither ends with the right.
 - A custom `ws.verifyClient` that forgets Origin, since it replaces the default gate.
 - No `cors.origins` in production. Tokens in query strings. `Origin` trusted as authentication.
 - A domain error with a string `code` thrown through wrpc: the client gets `500`.
@@ -309,10 +284,10 @@ work on a `WrpcClient`: wrap `client.on` in a promise.
 
 - [ ] HTTP and WebSocket share a port. Unknown upgrade paths get a status.
 - [ ] `cors.origins` is set. Session is checked before the `101`, or the socket is public-only.
-- [ ] Every non-public procedure has a Kerberos rule, and the hook fails closed.
+- [ ] Every non-public procedure has an `authz`, and `auth.authorize` fails closed.
 - [ ] `input` is a metaschema `Schema`. Domain errors map to numeric codes.
 - [ ] `maxBuffer`, `maxBackpressure`, `maxCalls`, a rate limit and `introspection` are set.
-- [ ] Rooms are re-joined in `onConnect`. Feeds use `tracked` and handle `since() === null`.
+- [ ] Rooms are re-joined on `'reconnect'`. Feeds use `tracked` and handle `since() === null`.
 - [ ] Already-sent calls are not replayed. Mutating calls carry ids where retried.
 - [ ] Shutdown uses `drain`. The backplane closes after it.
 - [ ] Multi-node: backplane, shared session store, `instanceId`, proxy forwards `Upgrade`, idle

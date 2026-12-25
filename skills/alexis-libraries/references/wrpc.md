@@ -1,16 +1,17 @@
 # @alexify/wrpc
 
 RPC protocol for Node.js and browsers: one router of procedures over WebSocket, HTTP, SSE,
-WebTransport, WebRTC, worker ports and brokers. Version 2.2.0, tag `v2.2.0`, **Node.js 22+**, no
+WebTransport, WebRTC, worker ports and brokers. Version 4.0.0, tag `v4.0.0`, **Node.js 22+**, no
 runtime dependencies, hosts injected. Uses `'use strict'` in `src/`, unlike the other libraries.
 
 | Entry | Holds |
 | --- | --- |
-| `@alexify/wrpc` | `Server`, `WrpcClient`, `defineRouter`, `procedure`, `tracked`, `createEventLog`, `MemorySessionStore`, `WrpcError` |
+| `@alexify/wrpc` | `Server`, `RpcServer`, `WrpcClient`, `defineRouter`, `procedure`, `tracked`, `createEventLog`, `createEventStream`, `MemorySessionStore`, `WrpcError`, `ConfigError` |
 | `/fastify`, `/express`, `/uws` | host adapters, `wrpcFastify` for Fastify |
-| `/scaling` | backplanes, `createRedisAdapter` |
+| `/scaling` | backplanes, `createRedisAdapter`, `createRedisSessionStore` |
 | `/broker`, `/broker/redis`, `/broker/nats`, `/broker/amqp`, `/broker/kafka` | message brokers |
-| `/auth` | `bearerTransport`, `payloadTransport`, `bearerAuth`, token stores |
+| `/auth`, `/auth/gate` | `bearerTransport`, `payloadTransport`, `bearerAuth`, token stores; `createAuthGate` for a WebRTC peer host |
+| `/protoarray` | `protoarrayCodec`, the negotiated packet codec |
 | `/sse`, `/wt`, `/webrtc`, `/ws`, `/engine` | transports and engines |
 | `/encryption`, `/deflate`, `/query` | end-to-end encryption, compression, TanStack Query binding |
 
@@ -21,24 +22,51 @@ Choose it for realtime: bidirectional calls, subscriptions that resume, rooms, b
 REST stays the default for public and CRUD APIs. Do not move an HTTP API to RPC to save a route
 file. In an app, mount wrpc inside Fastify so both share hooks, logging and shutdown.
 
-## Access: what it does and does not check
+## Access and rights
 
 | `access` | Without a session | With any session |
 | --- | --- | --- |
 | `'public'` | runs | runs |
-| `'session'` (the default) | 403 | runs |
-| any other value | `procedure()` throws `TypeError` at build | |
+| `'session'` (the default) | 401 under `auth`, 403 without it | runs, if `auth` allows |
+| any other value | `procedure()` throws `ConfigError` at build | |
 
-A procedure with no declared `access` is therefore closed to anonymous callers and **open to every
-signed-in user**, whatever their role. wrpc has no roles. Authorization belongs in a hook:
+A procedure with no declared `access` is closed to anonymous callers and, with no `auth` policy, **open
+to every signed-in user**, whatever their role. Rights belong in `auth`:
 
 ```js
-const router = defineRouter(units, { hooks: { preValidation: authorize } });
+const authorize = async (context, principal, authz, args) => {
+  if (context.method === 'system/introspect') return true;
+  if (!authz?.resource || !authz.action) return false; // no rule, no access
+  return canUse(principal, authz, args); // Kerberos: see kerberos.md
+};
+
+const router = defineRouter(units, { auth: { authorize } });
 ```
 
-The fail-closed `authorize` hook with Kerberos is in `references/kerberos.md`. `docs/guide/router.md`
-still says an unknown `access` string behaves like `'session'`. The source (`Procedure` in
-`src/rpc/router.js`) throws, and the throw is what runs.
+| Field of `auth` | Meaning |
+| --- | --- |
+| `authenticate(context, { session, credential, principal })` | returns the principal, or `null` for a 401. Needed for a JWT or for roles read per call |
+| `preAuthorize(context, principal, authz, extra)` | asked before the payload is parsed. `extra.args` is unvalidated |
+| `authorize(context, principal, authz, args, extra)` | asked with the validated args, before the queue |
+| `authz` | what a unit and a procedure declare. The two are merged |
+| `revalidate` | ms between reads of the session row, 60 s by default. `'call'` or `0` (never) |
+| `revocation`, `challenge`, `maxCredentialBytes` | server only |
+
+- It is one shape on the server, the router, a unit (its `auth` key) and a procedure, and the lowest
+  level that sets a field wins. `auth: { authorize: false }` drops the right and keeps the identity check.
+  `auth: false` drops the policy.
+- **Only `true` allows.** Anything else is `403` with `reason: 'forbidden'`. A function that throws with no
+  status is `503` with `reason: 'undecided'`.
+- The principal is the session's state. Start sessions with `{ id, roles }`, and an `expiresAt` (epoch
+  ms) if it ends by itself.
+- What lasts is asked again at every `revalidate`: a feed, a room of `context.join(room)`, a
+  `context.watch()`. They end with 401 or 403.
+- `server.rpc.revoke({ subject })` or `{ token }` ends sessions, and `server.rpc.recheck({ subject })`
+  asks the rights again after a role changed. Both reach every instance through the backplane. In
+  Fastify they are on `fastify.wrpc`, and in a handler on `context.server`.
+
+`docs/guide/router.md` still says in its table that any other `access` value requires a session. It
+throws.
 
 ## Core API
 
@@ -49,14 +77,14 @@ const send = procedure({
   input: SendMessage, // a metaschema Schema: Standard Schema, no adapter
   timeout: 5000,
   queue: { concurrency: 10, size: 100, timeout: 1000 },
-  meta: { authz: { resource: 'chat', action: 'send' } },
+  auth: { authz: { resource: 'chat', action: 'send' } },
   handler: async (context, { room, text }) => {
     context.server.to(room).except(context.client).emit('chat/message', { text });
     return { sent: true };
   },
 });
 
-const router = defineRouter({ chat: { send } }, { hooks: { preValidation: authorize } });
+const router = defineRouter({ chat: { send } }, { auth: { authorize } });
 const server = new Server({ router, host: '127.0.0.1', port: 8000, protocol: 'http' });
 await server.listen();
 
@@ -71,28 +99,58 @@ Inside Fastify:
 ```js
 const { wrpcFastify } = require('@alexify/wrpc/fastify');
 
-await fastify.register(wrpcFastify, { router });
+await fastify.register(wrpcFastify, { router, handshake: { preValidation: requireSession } });
 fastify.wrpc.broadcast('system/announce', { text: 'maintenance in 5m' });
 ```
+
+An upgrade is a request to `ws.path`, or `basePath` without it. The app's global hooks run on it, then
+those of `handshake`, and one that throws refuses it with its status. `context.request` is the
+FastifyRequest a call came with.
 
 | Option of `procedure` | Meaning |
 | --- | --- |
 | `handler` | `(context, args, subscription) => result`, required |
 | `access` | `'session'` by default, or `'public'` |
-| `input`, `output` | function or Standard Schema. Failure is 400 or 500 |
-| `schema` | Fastify-shaped JSON Schema. Needs `validation: { ajv }` on the router |
-| `timeout` | ms, 408. Does not stop the handler |
-| `queue` | `{ concurrency, size, timeout }`, 503 on overflow |
+| `auth` | the procedure's level of the policy above |
+| `input`, `output` | function or Standard Schema. Bad input is 400. `output` is checked only under `validation: { output: true }`, and a failure is 500 |
+| `schema` | Fastify-shaped JSON Schema. Needs a `validatorCompiler` on some level (`validation: { ajv }` before 4.0) |
+| `timeout` | ms, 408. Counts from `preValidation` to `onSend`, hooks and queue included |
+| `queue` | `{ concurrency, size, timeout, before }`, 503 on overflow. Stands before `preHandler` by default |
 | `meta` | free-form, read by hooks and introspection |
 | `http` | maps a procedure to a REST route |
+| `onRequest`, `preHandler` and the other phases | hooks of this procedure. `false` takes back the inherited ones |
 
-Hook phases in order: `onRequest`, then the session gate, `preValidation`, input validation,
-`preHandler`, the handler, `preSerialization`, output validation, `onSend`, `onResponse`. There is no
-`(context, next)` chain: a hook returns or throws an error with a numeric `code`. That number is
-the wire status, the wire exception to `ALX_ERR_` string codes: a domain error with a string code
-reaches the client as 500 unless the procedure maps it (`node-websocket-realtime`).
+**An option nobody reads is a `ConfigError`** since 4.0, at every level: `procedure({ hooks })`,
+`procedure({ authorize })`, `cluster: { secrt }`.
 
-`context` has `client`, `session`, `server`, `signal`, `state`, `uuid`, `method`, `procedure`.
+`context` has `client`, `session`, `principal`, `server`, `signal`, `state`, `uuid`, `method`,
+`procedure`, `request`, `http`, `join` and `watch`.
+
+## Hooks
+
+One lifecycle for every call, subscription and inbound event, on every carrier:
+
+`onRequest`, access and `preAuthorize`, `onSubscribe`, `preParsing`, `preValidation`, input validation,
+`authorize`, queue, `preHandler`, the handler, `preSerialization`, output check, serialization,
+`onSend`, `onResponse`. A failure passes `onTimeout` (for a 408), `onError`, `onSend`, `onResponse`. A
+cancelled call ends in `onRequestAbort` in place of `onResponse`.
+
+- `onRequest` and `onSubscribe` get `(context, head, extra)`. **`head` holds no `args`**: a check that
+  reads `head.args` compares with `undefined`. `extra.args` parses the payload of a caller nobody has
+  checked yet, so put rules about data in `preValidation` or `preHandler`.
+- `onSend` gets `(context, head, payload, extra)` with the written text, for errors too, and returns a
+  replacement. Redact in `preSerialization`, which gets the result.
+- `preSerialization` and `onSend` run for **every value** of a feed. The others run once.
+- There is no `(context, next)` chain: a hook returns or throws. `WrpcClient` takes the same phases.
+- Events of one connection wait for the hooks of the ones before them (`eventOrder`).
+
+## Errors
+
+Throw `new WrpcError(message, { code: 404, details })`. Its numeric `code` is the wire status, the
+exception to `ALX_ERR_` string codes. Of any other error only a whole number from 400 to 599 counts:
+a string code, gRPC's `14` or MongoDB's `11000` reaches the client as a bare 500. Map domain errors at
+the procedure boundary (`node-websocket-realtime`). The library's own errors are classes with
+`ALX_ERR_*` codes since 3.0: `ConfigError`, `ArgumentError`, `ClosedError`, `ProtocolError`.
 
 ## Validation
 
@@ -112,8 +170,8 @@ Checked over WebSocket on the shared fixtures of `js-contracts-schemas`: all 11 
 const login = procedure({
   access: 'public',
   handler: async (context, { user, password }) => {
-    const account = await verify(user, password);
-    context.client.startSession(undefined, { user: account });
+    const { id, roles } = await verify(user, password);
+    context.client.startSession(undefined, { id, roles }); // the principal of later calls
     return { ok: true };
   },
 });
@@ -123,29 +181,38 @@ const login = procedure({
   lives for that connection. Log in over HTTP, and the upgrade restores it from the cookie.
 - `state` writes are fire-and-forget and only top-level keys persist: reassign a nested branch.
 - `MemorySessionStore` is the default. Use a shared store past one process.
-- A dropped connection does not delete a session. Only `finalizeSession` and store expiry do.
+- A dropped connection does not delete a session. `finalizeSession`, `revoke` and store expiry do.
+- `finalizeSession` ends the session of its own token: on every instance under `auth` with a
+  backplane, on this one without `auth`.
+- `revoke({ subject })` deletes the rows only where the store can: `createRedisSessionStore({ client,
+  subjects: true })`. It answers `{ rows: null }` when they stayed, and their holders get in again.
 
 ## Gotchas
 
 - `system/introspect` is **public by default** and lists every method and its input schema. Set
   `introspection: 'session'` or `false`, or `{ access: 'session', schemas: false }`.
-- `timeout` rejects the caller and leaves the handler running. Watch `context.signal`. A timed-out
-  call keeps its `queue` slot until the handler settles.
-- Subscriptions take no `timeout` or `queue`, and hooks run only around their setup, never per value:
-  a permission revoked later is not rechecked for a running feed.
-- Reserved names in a unit: `on`, `hooks`, `emits`, `consumes`. A version key is `unit.vN`:
-  `auth.1` and `auth.beta` are rejected.
+- `timeout` answers the caller and aborts `context.signal`, and the handler runs on unless it watches
+  it. A timed-out call keeps its `queue` slot until a started handler settles.
+- Subscriptions take no `timeout` or `queue`.
+- Reserved names in a unit: `on`, `hooks`, `emits`, `consumes`, `auth`, `validation`, `serializer`,
+  `codec`, `validatorCompiler`, `serializerCompiler`. A unit may be **named** `auth`. A version key is
+  `unit.vN`: `auth.1` and `auth.beta` are rejected.
 - Never branch an access decision on `client.meta`: the client declares it.
+- `client.join(room)` outlives the user on the connection. Join a user's room with `context.join`.
+- `ws.verifyClient` is synchronous and admits with `true` alone. A promise is refused with 403.
 - Rooms stay in one process without a backplane. `createEventLog` is per-process, and SSE channels
   need sticky routing.
 - `server.close({ drain })` waits for calls, never for subscriptions. Close the injected backplane
   after it.
 - An event for a unit the client did not `load()` surfaces as `unhandled-event` on the client.
+- A stream's `write()` answers `false` past the mark, over a WebSocket too since 3.1: wait for
+  `'drain'`. A handler may hold 256 open streams towards a client (`maxOutboundStreams`).
 
 ## Before production
 
 Set `cors.origins`, a real session store, `SIGTERM` with `close({ drain })`, `instanceId` from the
 orchestrator, a Pino logger, a decision on `introspection`, per-connection limits (`maxCalls` is 1000
-by default) and sticky routing if SSE or event logs are used.
+by default) and sticky routing if SSE or event logs are used. Start the server once with the
+production options: a refused one is a `ConfigError` there.
 
 Related skills: `node-websocket-realtime`, `node-access-control`, `js-contracts-schemas`

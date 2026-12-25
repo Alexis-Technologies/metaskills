@@ -56,7 +56,8 @@ Decide before writing a `catch`.
 - Every code a library can throw is a union in its `.d.ts` and a table in its
   docs, held by a test.
 - A numeric status is `statusCode`, never `code`. Wire protocols may carry
-  numeric codes on the wire: wrpc reads only a numeric `code`.
+  numeric codes on the wire: throw wrpc's `WrpcError` with `{ code: 404 }`. Of
+  any other error wrpc reads only a `code` from 400 to 599.
 - Create one class per abstraction layer (`DomainError`, `DalError`), or when an
   error needs behaviour. Do not create one empty class per case.
 - Every error class takes `(message, options = {})`, as `Error` does. `options`

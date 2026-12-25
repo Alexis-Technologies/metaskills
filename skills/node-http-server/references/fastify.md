@@ -279,6 +279,6 @@ describe('POST /orders', () => {
 
 ## wrpc inside Fastify
 
-Mount `wrpcFastify` from `@alexify/wrpc/fastify` as a plugin: HTTP calls then pass through the hooks
-and the error handling of the app, and `fastify.close()` closes it. Its options are in
-`alexis-libraries`.
+Mount `wrpcFastify` from `@alexify/wrpc/fastify` as a plugin: HTTP calls and, since 4.0, WebSocket
+upgrades then pass through the hooks of the app, and `fastify.close()` closes it. `handshake` adds hooks
+to the upgrade alone, such as a session check or a rate limit. Its options are in `alexis-libraries`.
