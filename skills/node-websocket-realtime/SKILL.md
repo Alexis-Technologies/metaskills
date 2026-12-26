@@ -173,12 +173,13 @@ inside messages as numeric codes.
 
 ### Scaling
 
-- One process holds tens of thousands of idle connections. The real limit is the work per message.
+- One process holds tens of thousands of idle connections. The real limit is the work per message. A
+  procedure that computes says `worker: { exclusive: true }` (wrpc 4.1, `node-multithreading`).
 - A WebSocket is pinned to its process. Scaling out raises three problems: fan-out (a **backplane**,
   `createRedisAdapter`), reconnects to another node (a shared session store), and state locality
   (route all users of one document to the node that owns it).
-- With a backplane and a shared store, WebSocket needs **no** sticky routing. SSE channels do. An
-  event log is per-process: another instance answers `since() === null`, so send a snapshot.
+- With a backplane and a shared store, WebSocket needs **no** sticky routing. SSE channels do, between
+  processes. An event log is per-instance: another instance answers `since() === null`, so send a snapshot.
 - The backplane is a trust peer. Isolate and ACL it, and set `cluster: { secret }`.
 - Proxies must forward `Upgrade` and `Connection` (nginx: `proxy_http_version 1.1`,
   `proxy_set_header Upgrade $http_upgrade`, `proxy_set_header Connection "upgrade"`).

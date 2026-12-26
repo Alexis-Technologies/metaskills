@@ -1,8 +1,9 @@
 # wrpc across instances
 
-What `@alexify/wrpc` 4.0 offers once more than one process serves realtime traffic. Checked on Node.js
-24 with two instances over `MemoryBackplane`, and `createRedisSessionStore` with an ioredis-shaped
-fake. `createRedisAdapter` ran over such a fake on 2.2 only. A real Redis was not available.
+What `@alexify/wrpc` 4.1 offers once more than one process, or thread, serves realtime traffic. Checked on
+Node.js 24 and wrpc 4.1.0 with two instances over `MemoryBackplane` and with thread groups.
+`createRedisSessionStore` ran with an ioredis-shaped fake on 4.0, `createRedisAdapter` over such a fake on
+2.2 only. A real Redis was not available.
 
 ## Wiring
 
@@ -37,7 +38,7 @@ const server = new Server({ router, backplane, instanceId, cluster, sessions: { 
 | --- | --- | --- |
 | WebSocket, WebTransport | No | Session from the shared store, rooms over the backplane |
 | Packet HTTP, REST | No | Stateless per request |
-| SSE | **Yes** | The channel lives on the instance that opened it. A misrouted request answers 409 |
+| SSE | **Yes**, between processes | The channel lives on the instance that opened it. A misrouted request answers 409. Threads of one process hand the POST over |
 | WebRTC | No | Peer to peer. Only signaling runs on a server |
 | Broker binding | No | A session is bound to the instance that answered its `hello` |
 | Subscriptions with `createEventLog` | No, but visible | A foreign epoch makes `since()` answer `null`, and the handler sends a snapshot |
@@ -94,6 +95,69 @@ await context.server.cluster.ask('reports/export', { month }, { as: context });
   `cluster.secret` and checks the caller's rights on the answering node. A refusal is an entry in
   `errors`, not a rejection.
 - A `schema` needs the `validatorCompiler` of the server.
+
+## Threads of one process
+
+A thread group of `@alexify/wrpc/worker` (4.1+, `@experimental`) that has `listen` runs a server in each of
+its threads. Replicas stay the default for an app. This is for a big machine, or for a platform that gives
+one container several cores.
+
+```js
+// main.js: watches over the threads, serves nothing itself
+const { createWorkers } = require('@alexify/wrpc/worker');
+
+const groups = {
+  web: { file: require.resolve('./web.js'), size: 4, listen: { port: 8000, host: '0.0.0.0' } },
+  cpu: { file: require.resolve('./cpu.js'), size: 3 }, // procedures with `worker`
+};
+const threads = createWorkers(groups, { backplane, sessions: store, instanceId });
+
+const main = async () => {
+  await threads.start();
+  process.once('SIGTERM', () => threads.close({ drain: 10_000 }));
+};
+```
+
+```js
+// web.js: Fastify in every thread
+const fastify = require('fastify');
+const { wrpcFastify } = require('@alexify/wrpc/fastify');
+const { serveWorker } = require('@alexify/wrpc/worker');
+
+const { auth } = require('./auth.js'); // { authenticate, authorize }: node-multithreading
+const router = require('./router.js');
+
+const serve = async (host) => {
+  const app = fastify({ logger: true });
+  const options = { router, auth, workers: host.workers, drain: 10_000, ...host.shared };
+  await app.register(wrpcFastify, options);
+  await app.ready();
+  return { rpc: app.wrpc, listen: () => app.listen(host.listen), close: () => app.close() };
+};
+
+module.exports = serveWorker(serve);
+```
+
+- **`host.shared` makes the threads one application**: one session store, one backplane and an
+  `instanceId` for each. A cookie, a room, an `ask` and a `revoke` then work across them. Without it each
+  thread is an instance alone. Your `sessions` options go beside the store:
+  `sessions: { ...host.shared.sessions, transport }`, after `...host.shared`.
+- Redis is given to `createWorkers`, **once for a process**. With no `backplane` and `sessions` both live in
+  the memory of the first thread: enough for one process, not for two replicas.
+- **One port needs Linux and Node.js 22.12+.** Elsewhere `start()` throws a `ConfigError`: on a developer's
+  macOS use `size: 1`, or `listen: { ports: [8001, 8002] }` behind a balancer.
+- The kernel deals connections out by a hash, not by load. A few long WebSockets may land on one thread.
+- **Limits are per thread**: `maxChannelsPerAddress`, a `queue` and a rate limit in memory allow as much in
+  each. Divide them by `size`, or keep the count in Redis.
+- An SSE stream that broke and is resumed at another thread gets a 409. The client opens a new channel and
+  its tracked feeds go on from `lastEventId`.
+- Keep the first thread free: it holds the shared store and hands out the work of the groups.
+- `worker: true` never runs in a group that listens. Give what computes a group of its own.
+- `threads.restart('web', { drain })` has the new thread listen before the old one stops, on a shared port.
+  With `ports` each port is closed for a moment.
+- `threads.healthy` belongs in readiness, beside `rpc.healthy` of each server.
+
+What computes, and how a thread fails: `node-multithreading`.
 
 ## Guarantees
 

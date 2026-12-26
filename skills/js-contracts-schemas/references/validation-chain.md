@@ -3,7 +3,7 @@
 One `@alexify/metaschema` definition, every consumer generated from it. The code below ran on
 Node.js 24 with metaschema 3.4.0, Fastify 5.8, Ajv 8.20, TypeBox 0.34, `@fastify/swagger` 9.7,
 the mongodb 7.3 driver and vee-validate 4.15. Its metaschema calls ran again on 4.0.0, which changed
-the codes metaschema throws and nothing a consumer reads, and the wrpc row on wrpc 4.0.0.
+the codes metaschema throws and nothing a consumer reads, and the wrpc row on wrpc 4.1.0.
 
 ## The shared contract
 

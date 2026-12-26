@@ -114,6 +114,16 @@ process.on('message', (message) => {
   `process.exit(0)` inside the thread (ends only that thread), wait for the
   `'exit'` event with a timeout, then `worker.terminate()`.
 - Restart threads that exit with a non-zero code, with a limit or backoff.
+- Signals reach the main thread only. It stops the others.
+- A thread group of `@alexify/wrpc/worker` does all of this: `threads.close({ drain })` closes the servers
+  in its threads first, then the groups that compute, runs each `onStop` and leaves no thread behind.
+  - Fastify in the main thread: `threads.start()` in `onReady`, `threads.close({ drain })` in `onClose`. The
+    plugin's `drain` has run by then, so the calls that need the threads are over.
+  - Fastify in every thread: `process.once('SIGTERM', () => threads.close({ drain: 10_000 }))` in the main
+    one. `fastify.close()` takes no `drain`, so give the plugin its own, no longer than the group's.
+  - The platform waits for the sum: under `fastify start` set `FASTIFY_CLOSE_GRACE_DELAY` above the
+    plugin's `drain` and the groups' together.
+  - A backplane, a session store or a Piscina you gave it is closed after it, by you.
 
 ## Libraries
 
@@ -122,7 +132,8 @@ process.on('message', (message) => {
   503 (`return503OnClosing`). Its default `keepAliveTimeout` is 72 s: see the main skill.
 - `ws`: track `wss.clients`, close each with 1012 or 1001 and terminate leftovers. `wss.close()`
   semantics differ between major versions.
-- `@alexify/wrpc`: `server.close({ drain })`, or the `drain` option of the Fastify plugin.
+- `@alexify/wrpc`: `server.close({ drain })`, or the `drain` option of the Fastify plugin. Thread groups:
+  above.
 - Clients: `client.close()` (mongodb), `redis.quit()` (graceful) or `disconnect()`. Close producers
   after consumers and after the HTTP drain.
 

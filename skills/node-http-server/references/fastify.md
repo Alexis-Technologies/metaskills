@@ -282,3 +282,7 @@ describe('POST /orders', () => {
 Mount `wrpcFastify` from `@alexify/wrpc/fastify` as a plugin: HTTP calls and, since 4.0, WebSocket
 upgrades then pass through the hooks of the app, and `fastify.close()` closes it. `handshake` adds hooks
 to the upgrade alone, such as a session check or a rate limit. Its options are in `alexis-libraries`.
+
+A procedure that computes holds every route of the app. Since 4.1 its handler can run in a thread group
+(`workers: threads` of the plugin), where there is no `fastify` and `context.request` is `null`:
+`node-multithreading`. A plain route that computes uses Piscina.

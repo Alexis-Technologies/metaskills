@@ -331,6 +331,8 @@ The plugin drains on `preClose`: new calls get 503, calls in flight get up to `d
 a `1001` close and reconnect. The default `drain` is **0**, so set it. Subscriptions are not waited
 for. Count `drain` inside `drainTimeoutMs`.
 
+A thread group (wrpc 4.1) closes in `onClose`, after that drain, with a `drain` of its own: count both.
+
 A standalone server closes the same way. The backplane is yours:
 
 ```ts
@@ -372,7 +374,7 @@ Pino is flushed last, with `logger.flush(callback)`, after every hook has logged
 - [ ] In-flight responses carry `Connection: close` during the drain.
 - [ ] Workers are paused in `preClose` and closed in `onClose`, with a job deadline.
 - [ ] Every plugin that opens a resource closes it and declares `dependencies`.
-- [ ] wrpc has an explicit `drain`.
+- [ ] wrpc has an explicit `drain`, and its thread groups too.
 - [ ] Drain and exit deadlines exist, the exit timer is ref'd, and both fit the platform's timeout.
 - [ ] The logger is flushed last.
 - [ ] The exit code is 0 only for a clean requested stop.
