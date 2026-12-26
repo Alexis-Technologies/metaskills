@@ -53,8 +53,8 @@ without dropping requests. Simple first: one well-written process, then more ins
 | **Replicas (containers)** | platform proxy | isolation, rolling deploys, multi-region | needs shared state | **the default for an app** |
 | `node:cluster` | primary passes handles round-robin | one port, drop-in | the primary saturates with many workers, ignores real load | existing apps on few cores, never inside a one-CPU container |
 | Process per port (`child_process.fork`) | external LB or client | no primary hop, isolation | memory, port bookkeeping | stateful protocols on a big machine |
-| Thread per port (`worker_threads`) | external LB, redirect or client | half the memory of processes, fast restart | a native crash or OOM kills all threads; sockets cannot pass to threads | many cores on one machine |
-| `listen({ reusePort: true })` | kernel | no primary, independent processes | `ENOTSUP` on macOS and Windows, no affinity | stateless HTTP on Linux, Node 22.12+ |
+| Threads that listen (`worker_threads`) | kernel (`reusePort`), or a port each behind an LB, redirect or client | half the memory of processes, fast restart | a native crash or OOM kills all threads; sockets cannot pass to threads | many cores on one machine; for wrpc, a group with `listen` |
+| `listen({ reusePort: true })` | kernel | no primary, independent processes or threads | `ENOTSUP` on macOS and Windows, no affinity | stateless HTTP on Linux, Node 22.12+ |
 | Many machines | LB (L4/L7) or client | capacity, fault tolerance | state, consistency, deploys | after one machine is used well |
 
 Code for `cluster`, IP-sticky routing, thread per port and client-side balancing:
@@ -94,7 +94,8 @@ Code for `cluster`, IP-sticky routing, thread per port and client-side balancing
 - Stateless HTTP: any instance serves any request. Scale by adding instances. This is the auth8 API.
 - State held in one process (in-memory sessions, rooms, documents, games) needs affinity. Prefer
   moving it to a shared store. With a shared session store and a wrpc backplane, WebSocket needs no
-  sticky routing at all. Only SSE channels and `createEventLog()` stay per instance.
+  sticky routing at all. Only SSE channels and `createEventLog()` stay per instance. The threads of one
+  wrpc process hand an SSE request to the thread that holds the channel.
 - When you do need affinity: client-side balancing with an ownership check, a balancer cookie or a
   consistent hash of the user or room id. IP hash is cheap, but behind NAT or a proxy many users share
   one address.
@@ -140,6 +141,7 @@ Code and details: [references/distributed-state.md](references/distributed-state
   value resumes through tracked subscriptions and an event log.
 - Set a stable `instanceId` from the platform (no dots), `cluster: { secret }`, ACL the broker, and
   wire `healthy` into readiness. A logout, `revoke` and `recheck` cross the backplane under `auth`.
+- Several cores in one process: a wrpc 4.1 thread group with `listen`. Replicas stay the default.
 
 Details: [references/wrpc-cluster.md](references/wrpc-cluster.md).
 

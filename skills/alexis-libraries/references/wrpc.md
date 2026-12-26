@@ -1,7 +1,7 @@
 # @alexify/wrpc
 
 RPC protocol for Node.js and browsers: one router of procedures over WebSocket, HTTP, SSE,
-WebTransport, WebRTC, worker ports and brokers. Version 4.0.0, tag `v4.0.0`, **Node.js 22+**, no
+WebTransport, WebRTC, worker threads and brokers. Version 4.1.1, tag `v4.1.1`, **Node.js 22+**, no
 runtime dependencies, hosts injected. Uses `'use strict'` in `src/`, unlike the other libraries.
 
 | Entry | Holds |
@@ -12,6 +12,7 @@ runtime dependencies, hosts injected. Uses `'use strict'` in `src/`, unlike the 
 | `/broker`, `/broker/redis`, `/broker/nats`, `/broker/amqp`, `/broker/kafka` | message brokers |
 | `/auth`, `/auth/gate` | `bearerTransport`, `payloadTransport`, `bearerAuth`, token stores; `createAuthGate` for a WebRTC peer host |
 | `/protoarray` | `protoarrayCodec`, the negotiated packet codec |
+| `/worker`, `/worker/piscina` | thread groups since 4.1, `@experimental`: `createWorkers`, `serveWorker`, `transfer`, `WorkerError`; `createPiscinaPool` |
 | `/sse`, `/wt`, `/webrtc`, `/ws`, `/engine` | transports and engines |
 | `/encryption`, `/deflate`, `/query` | end-to-end encryption, compression, TanStack Query binding |
 
@@ -45,7 +46,7 @@ const router = defineRouter(units, { auth: { authorize } });
 
 | Field of `auth` | Meaning |
 | --- | --- |
-| `authenticate(context, { session, credential, principal })` | returns the principal, or `null` for a 401. Needed for a JWT or for roles read per call |
+| `authenticate(context, { session, credential, principal })` | returns the principal, or `null` for a 401. Needed for a JWT or for roles read per call. `principal` is `null` for an unknown token: a bare `{ ...principal }` admits it |
 | `preAuthorize(context, principal, authz, extra)` | asked before the payload is parsed. `extra.args` is unvalidated |
 | `authorize(context, principal, authz, args, extra)` | asked with the validated args, before the queue |
 | `authz` | what a unit and a procedure declare. The two are merged |
@@ -118,6 +119,7 @@ FastifyRequest a call came with.
 | `queue` | `{ concurrency, size, timeout, before }`, 503 on overflow. Stands before `preHandler` by default |
 | `meta` | free-form, read by hooks and introspection |
 | `http` | maps a procedure to a REST route |
+| `worker` | `true` or `{ group, exclusive }`: the handler runs in a thread group. `{ file, name }` in place of a `handler`. Needs `workers` on the server |
 | `onRequest`, `preHandler` and the other phases | hooks of this procedure. `false` takes back the inherited ones |
 
 **An option nobody reads is a `ConfigError`** since 4.0, at every level: `procedure({ hooks })`,
@@ -125,6 +127,32 @@ FastifyRequest a call came with.
 
 `context` has `client`, `session`, `principal`, `server`, `signal`, `state`, `uuid`, `method`,
 `procedure`, `request`, `http`, `join` and `watch`.
+
+## Worker threads
+
+Since 4.1, `@experimental`: the API may change in a minor, so pin `~4.1.1`. A procedure that computes says
+`worker: { exclusive: true }`, and the server gets the groups:
+
+```js
+const { createWorkers } = require('@alexify/wrpc/worker');
+
+const threads = createWorkers({ cpu: { file: require.resolve('./cpu.js'), size: 3 } });
+const auth = { authorize };
+const server = new Server({ router, workers: threads, auth, port: 8000, protocol: 'http' });
+await threads.start(); // cpu.js: module.exports = serveWorker({ router })
+await server.listen();
+```
+
+- **Not on 4.1.0**: there every procedure with `worker` answers a 500 under an `auth` that has no
+  `authenticate`. Fixed in 4.1.1.
+- The handler works on copies, `context.request` is `null`, and `client.join()` and `startSession()` answer a
+  promise. `threads.pool('cpu').run('unit/name', args)` asks no right.
+- A lost thread or a full queue is a 503 with `details.reason` `worker-*`. Close with
+  `threads.close({ drain })`, after the server.
+- A group with `listen` puts a server in every thread, and `reusePort: true` of `Server` shares a port (Linux,
+  Node.js 22.12+).
+
+The whole of it: `node-multithreading` for what computes, `node-scaling-highload` for servers in threads.
 
 ## Hooks
 
@@ -150,7 +178,8 @@ Throw `new WrpcError(message, { code: 404, details })`. Its numeric `code` is th
 exception to `ALX_ERR_` string codes. Of any other error only a whole number from 400 to 599 counts:
 a string code, gRPC's `14` or MongoDB's `11000` reaches the client as a bare 500. Map domain errors at
 the procedure boundary (`node-websocket-realtime`). The library's own errors are classes with
-`ALX_ERR_*` codes since 3.0: `ConfigError`, `ArgumentError`, `ClosedError`, `ProtocolError`.
+`ALX_ERR_*` codes since 3.0: `ConfigError`, `ArgumentError`, `ClosedError`, `ProtocolError`, and since 4.1
+`WorkerError`.
 
 ## Validation
 
@@ -200,8 +229,8 @@ const login = procedure({
 - Never branch an access decision on `client.meta`: the client declares it.
 - `client.join(room)` outlives the user on the connection. Join a user's room with `context.join`.
 - `ws.verifyClient` is synchronous and admits with `true` alone. A promise is refused with 403.
-- Rooms stay in one process without a backplane. `createEventLog` is per-process, and SSE channels
-  need sticky routing.
+- Rooms stay in one instance without a backplane. `createEventLog` is per-instance, and SSE channels need
+  sticky routing between processes. Threads built with `host.shared` share rooms and sessions.
 - `server.close({ drain })` waits for calls, never for subscriptions. Close the injected backplane
   after it.
 - An event for a unit the client did not `load()` surfaces as `unhandled-event` on the client.
@@ -215,4 +244,5 @@ orchestrator, a Pino logger, a decision on `introspection`, per-connection limit
 by default) and sticky routing if SSE or event logs are used. Start the server once with the
 production options: a refused one is a `ConfigError` there.
 
-Related skills: `node-websocket-realtime`, `node-access-control`, `js-contracts-schemas`
+Related skills: `node-websocket-realtime`, `node-access-control`, `js-contracts-schemas`,
+`node-multithreading`, `node-scaling-highload`

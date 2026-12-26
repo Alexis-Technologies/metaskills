@@ -1,6 +1,7 @@
 # Worker pool: a tested reference implementation
 
-**App:** use Piscina before copying this. **Library:** zero runtime
+**App:** use Piscina before copying this, and for a wrpc procedure the thread
+groups of wrpc ([wrpc-threads.md](wrpc-threads.md)). **Library:** zero runtime
 dependencies rule out Piscina, so use this shape when threads are really the
 library's job. Write your own pool in an app only when you need custom routing,
 per-thread state or a specific balancing policy. Keep these properties, all
@@ -65,7 +66,8 @@ export default ({ text }: { text: string }) => parseImport(text);
 - Bound the queue. When it is full, `run()` rejects at once: map that to
   `ALX_ERR_UNAVAILABLE` (503), never wait.
 - Pass `request.signal` or `AbortSignal.timeout()`: a queued task is dropped,
-  and a running one ends with its thread.
+  and a running one ends with its thread. A wrpc procedure run over the same
+  instance is the exception: its thread stays.
 - The task is structured-cloned. Send small inputs, and move large binary
   data with `Piscina.move()`.
 - Export `pool.utilization`, `pool.queueSize` and the wait time as metrics

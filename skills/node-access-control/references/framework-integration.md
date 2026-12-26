@@ -77,7 +77,7 @@ Use the `preAuthorize` of `SKILL.md` in the `auth` option of the router. It runs
 and before the payload is parsed, for calls, subscriptions and inbound events, and also when wrpc is
 mounted in Fastify. Declare the rule in `auth: { authz }` of the procedure.
 
-Checked over a real WebSocket on wrpc 4.0.0 and Kerberos 5.0.0:
+Checked over a real WebSocket on wrpc 4.1.1 and Kerberos 5.0.0:
 
 | Caller | Guarded procedure | No `authz` | Bare function | Subscription |
 | --- | --- | --- | --- | --- |
@@ -92,6 +92,10 @@ Mounted in Fastify beside the `access` plugin above:
   them once with `publicPrefixes: ['/api']` (the `basePath`): access there is the `auth` policy's.
 - Since wrpc 4.0 a WebSocket upgrade is a request to that route, so global hooks run on it. A global
   rate limit or a header check now sees handshakes too. `request.wrpc?.transport` is `'ws'` on one.
+
+A procedure with `worker` (4.1) passes the same policy, in the thread of the connection. Two things skip it:
+`threads.pool(name).run()`, which asks no right, and a server in a thread, which has only the `auth` it was
+given. Authorize before the first, and give the second its policy.
 
 ## List endpoints: query plans
 

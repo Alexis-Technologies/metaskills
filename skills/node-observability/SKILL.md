@@ -146,12 +146,24 @@ export const signInTraced = (signIn: SignIn): SignIn => (input) =>
 | Runtime | Event loop utilization and delay, heap, GC time | `RuntimeNodeInstrumentation` |
 | Dependencies | MongoDB pool waits and checked-out connections, Redis errors, upstream latency | Driver events, instrumentations |
 | Queues | BullMQ waiting, active, failed, age of the oldest waiting job | A periodic gauge over queue counts |
+| Threads | `wrpc.worker.*`: threads, active, queue depth and wait, deaths, refused | `createWorkers(groups, { telemetry })` of wrpc 4.1 |
 | Business | Sign-ins, failed sign-ins, tokens issued | Counters from the services |
 
 - Histograms for durations, never averages. Read p95 and p99.
 - A business counter is a port of the service (`metrics.signIns.add(1)`), injected like the logger.
 - On Fly.io, the built-in Prometheus can scrape an `[metrics]` endpoint instead of an OTLP push.
   Pick one path per service.
+
+### Thread groups of wrpc
+
+- Runtime metrics of the main thread say nothing about the others. `threads.pool(name).threads` holds the
+  `eventLoop` utilization of each since it started: export the difference of two readings as a gauge.
+- The log event `worker.blocked` names a procedure that computes in a shared thread. It wants
+  `exclusive: true` (`node-multithreading`). `worker.lost` and `worker.stalled` tell of a death.
+- A thread logs through the `logger` of its own `serveWorker` options. The `--import` preload of the process
+  runs in it too, unless the group sets an `execArgv` of its own, so each thread has an SDK to flush: call
+  `sdk.shutdown()` in its `onStop`.
+- Readiness reads `threads.healthy`.
 
 ## Alerts
 
@@ -165,6 +177,7 @@ Alert on what users feel, then on what predicts it. Each alert has an owner and 
 | Memory | Rising `heapUsed` floor across GCs over hours, or RSS near the machine's memory |
 | Restarts | More than one restart of an instance in 15 min, or any exit 137 |
 | Queues | Oldest waiting job older than its deadline; failed jobs rising |
+| Threads | Any `wrpc.worker.deaths`: each one failed the calls it held. `wrpc.worker.refused` rising |
 | Load shedding | Any 503 from `under-pressure` outside a load test |
 
 The numbers are starting points: set them from a load test and the SLO, and tighten them as the

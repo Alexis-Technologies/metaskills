@@ -1,7 +1,7 @@
 # wrpc patterns: a complete realtime service
 
-Read this when building or reviewing a service on `@alexify/wrpc` 4.0. The files below were run
-together on Node.js 24 against the real `wrpc`, `kerberos`, `metaschema` and Fastify, over real
+Read this when building or reviewing a service on `@alexify/wrpc` 4.x. The files below were run
+together on Node.js 24 against the real `wrpc` 4.1.1, `kerberos`, `metaschema` and Fastify, over real
 sockets. An app writes the same code as ESM TypeScript.
 
 ## Packets
@@ -23,7 +23,8 @@ Error codes are HTTP numbers on every transport: `400` invalid input, `401` nobo
 knows, `403` refused, `404` unknown method, `408` timeout, `429` limit, `499` cancelled, `503` queue
 full, draining or undecided, `500` otherwise. A 4xx message travels. A 5xx message is replaced with the
 status text. A `401` says why in `details.reason`: `missing`, `invalid`, `expired` or `revoked`. Without
-`auth` a call with no session is a bare `403`.
+`auth` a call with no session is a bare `403`. A `503` of a thread group says `worker-lost`,
+`worker-queue-full`, `worker-queue-timeout`, `worker-feeds-full` or `worker-unavailable`.
 
 Both ends may speak protoarray instead of JSON: `codec: protoarrayCodec()` from
 `@alexify/wrpc/protoarray` on the server and the client. It is negotiated per connection, so a client
@@ -298,11 +299,16 @@ const connectChat = async (url, { headers, onMessage, onValue, onEnd }) => {
   const heartbeat = { interval: 20000, timeout: 5000 };
   const options = { headers, reconnect, heartbeat, callTimeout: 7000 };
   const client = await WrpcClient.connect(url, options);
-  await client.load('chat');
-  client.api.chat.on('message', onMessage); // listeners survive a reconnect
   const args = { room: 'general' };
   const join = () => client.api.chat.join(args);
-  await join();
+  try {
+    await client.load('chat');
+    client.api.chat.on('message', onMessage); // listeners survive a reconnect
+    await join();
+  } catch (error) {
+    client.close(); // the caller never gets it, and left open it keeps reconnecting
+    throw error;
+  }
   client.on('reconnect', () => join().catch(onEnd)); // rooms do not survive one
   const feed = client.api.chat.feed.subscribe(args, { onData: onValue, onError: onEnd });
   return { client, feed };
@@ -353,7 +359,8 @@ one deliver room events to each other. The Redis adapter itself was not run here
 | Command authenticity | `cluster: { secret }`, HMAC with replay protection |
 | Readiness | `server.rpc.healthy`, false while a backplane subscribe is failing |
 
-Sticky routing is needed only for SSE channels. A WebSocket reconnect to another instance restores
+Sticky routing is needed only for SSE channels, and only between processes: threads of one process find
+the channel (`node-scaling-highload`). A WebSocket reconnect to another instance restores
 the session from the shared store, and an event log from another instance answers `since() === null`,
 so the handler sends a snapshot.
 
@@ -385,6 +392,7 @@ const rateLimit = (limit, windowMs) => {
   its own, and a socket empties its count by reconnecting. Behind a proxy the address is the proxy's.
 - `onRequest` runs for calls, subscriptions, events and unknown methods, before access is checked. It is
   handed `(context, head, extra)`, and `head` holds no `args`.
-- The counts are one process's. Keep them in Redis for a limit across instances.
+- The counts are one instance's, and each thread that listens is one. Keep them in Redis for a limit across
+  instances.
 - A limit is a per-call `429` inside a message, not a close code. Limit handshakes with
   `handshake: { config: { rateLimit } }` and `@fastify/rate-limit`.

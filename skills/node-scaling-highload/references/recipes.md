@@ -132,15 +132,18 @@ else startWorker();
 - The HTTP server in the worker never listens. It only receives connections through
   `server.emit('connection', socket)`.
 - With `child_process.fork` instead of `cluster`, use `child.send(message, socket)` the same way.
-- `worker_threads` cannot receive sockets, so threads need their own ports (recipe 3).
-- On Linux, `server.listen({ port, reusePort: true })` (Node 22.12+/23.1+) lets independent processes
-  share a port with kernel balancing. It throws `ENOTSUP` on macOS and Windows and gives no affinity.
+- `worker_threads` cannot receive sockets, so each thread listens itself: on a shared port with
+  `reusePort`, or on a port of its own (recipe 3).
+- On Linux, `server.listen({ port, reusePort: true })` (Node 22.12+/23.1+) lets independent processes, or
+  threads, share a port with kernel balancing. It throws `ENOTSUP` on macOS and Windows and gives no
+  affinity. The kernel deals by a hash, not by load, and a second copy started by mistake starts too.
 
 ## 3. Thread per port with a redirect balancer
 
 Verified: the balancer answers 302 round-robin to 8031, 8032 and 8033 (`curl -L` follows), POST gets
 307 and keeps its body, and a thread that calls `process.exit(1)` is restarted while the others keep
-serving.
+serving. For wrpc or Fastify with wrpc do not write this: a thread group with `listen` starts, replaces and
+drains the threads ([wrpc-cluster.md](wrpc-cluster.md)).
 
 ```js
 const http = require('node:http');

@@ -189,6 +189,7 @@ receives Ctrl+C) and obey the primary's message.
 
 For `worker_threads`, post `{ name: 'stop' }` to each thread, wait for their `exit` up to a timeout,
 then `worker.terminate()`. Restart a thread that exits with a non-zero code, with a limit or
-backoff.
+backoff. The thread groups of `@alexify/wrpc/worker` do it for you: `threads.restart(name, { drain })` and
+`threads.close({ drain })`.
 
 Related skills: `node-http-server`, `node-websocket-realtime`, `node-multithreading`

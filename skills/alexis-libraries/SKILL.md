@@ -29,7 +29,7 @@ versions match npm on that date. Before pinning, run `pnpm view <package> versio
 | Package | Version | Node.js | Status | Role |
 | --- | --- | --- | --- | --- |
 | `@alexify/kerberos` | 5.0.0 | 18+ | released | authorization policies |
-| `@alexify/wrpc` | 4.0.0 | **22+** | released | realtime RPC |
+| `@alexify/wrpc` | 4.1.1 | **22+** | released, `/worker` experimental | realtime RPC |
 | `@alexify/migronaut` | 3.0.0 | **22.18+** | released | MongoDB migrations |
 | `@alexify/metaschema` | 4.0.0 | 18+ | released | single source of schemas |
 | `@alexify/protoarray` | 3.1.0 | 18+ | released | positional JSON serialization |
@@ -52,6 +52,7 @@ it optional when most consumers never use it: migronaut requires `mongodb` on fi
 | MongoDB validator, indexes, document mapping | `metaschema/mongodb` | it does no I/O: the DAL calls the driver |
 | Roles, ownership, tenancy, list filters | `kerberos` | authentication, rate limits |
 | Bidirectional calls, subscriptions, rooms, streams | `wrpc` | public or CRUD API: REST stays |
+| A wrpc procedure that computes | `worker: { exclusive: true }` of `wrpc/worker` | the handler waits for I/O: no thread |
 | One-time data change, in order, with rollback | `migronaut` migration | indexes only: declared collection |
 | Rewrite documents to a new shape `v` | `migronaut` background migration, or a BullMQ job | lazy migration on read |
 | Current indexes and validators of a collection | `migronaut converge` | experimental: review the plan |
@@ -211,7 +212,7 @@ const user = User.parse(wire);
   the wrong keys.
 - `encode` trusts its input: check with `User.source.check` where a producer can be wrong.
 - Codes are `ALX_ERR_ENCODE_*` and `ALX_ERR_DECODE_*` since 3.0.
-- On wrpc 4.0 do not write a codec: `protoarrayCodec()` of `@alexify/wrpc/protoarray` is the official one.
+- Since wrpc 4.0 do not write a codec: `protoarrayCodec()` of `@alexify/wrpc/protoarray` is the official one.
 - A field appended to an `Entity` takes the position of its id. Declare the id in the definition.
 
 ## mailer

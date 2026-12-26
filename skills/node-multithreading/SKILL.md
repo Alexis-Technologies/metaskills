@@ -17,6 +17,7 @@ timeouts and termination for every thread or child process it starts.
 | -------------------------------------------------------------------- | ------------------------------------------------------------------- |
 | I/O-bound request handling (DB, HTTP, fs)                            | Stay on the event loop; async I/O already uses the libuv pool       |
 | CPU-bound task > a few ms per call (hash, parse, image, compression) | Fixed-size `worker_threads` pool                                    |
+| A wrpc procedure that computes                                       | `worker: { exclusive: true }`, a thread group of wrpc 4.1           |
 | Long CPU job, one at a time (report, import)                         | One dedicated worker per job, or a pool of size 1                   |
 | Background job that must survive a restart or retry (App)            | BullMQ, with workers in a separate service                          |
 | Run another program, or need a crash/memory boundary                 | `child_process` (`spawn`/`execFile`, or `fork` for Node code)       |
@@ -32,6 +33,10 @@ Which pool:
   use the shape in [references/worker-pool.md](references/worker-pool.md).
 - **App:** use Piscina. Write your own only for custom routing, per-thread
   state or balancing by event loop utilization.
+- **App, a wrpc procedure:** use the thread groups of `@alexify/wrpc/worker`
+  (4.1+, `@experimental`), over your Piscina if you have one. Session, rights
+  and validation stay with the connection:
+  [references/wrpc-threads.md](references/wrpc-threads.md).
 
 Defaults, and why:
 
@@ -43,8 +48,8 @@ Defaults, and why:
   and passes the descriptors on, so it can become the bottleneck while the
   workers stay underused. The default is one container per replica, with the
   orchestrator doing delivery and balancing, and worker threads inside it for
-  CPU work. A thread that serves the network owns its own port behind the
-  balancer.
+  CPU work. Threads that serve the network share a port through `reusePort` on
+  Linux, and own one each elsewhere.
 - Each `Worker` is a full V8 isolate with its own heap, GC, event loop and
   globals. It costs megabytes and several milliseconds to start. Too many
   threads cost CPU in context switches. Keep the number bounded and long-lived.
@@ -145,9 +150,9 @@ Processes
   hung or ignore signals. Prefix logs with `pid` or `threadId`, because all
   children share one terminal and their lines interleave.
 - Listening sockets and connections can be passed to child processes (as a
-  `send` handle) but not to worker threads. Threads that serve the network
-  each listen on their own port behind a balancer, or receive data through
-  messages.
+  `send` handle) but not to worker threads, so each thread has a listener of
+  its own: on one port with `listen({ port, reusePort: true })` (Linux, Node.js
+  22.12+), or on a port each behind a balancer.
 
 ## Patterns
 
@@ -329,7 +334,7 @@ because actors can crash and restart. A tested threaded actor system is in
 - [ ] Shutdown sends a stop message first and terminates only after a timeout.
 - [ ] Child processes: `spawn`/`execFile` with an args array, `signal`/`timeout`, killed on parent exit.
 - [ ] `fork` IPC uses `serialization: 'advanced'` when sending `Map`, `Set`, `Date` or `Buffer`.
-- [ ] No new `cluster` code; scaling goes through replicas or threads per port.
+- [ ] No new `cluster` code; scaling goes through replicas or threads with listeners of their own.
 - [ ] Logs include `pid`/`threadId`; threads have a `name` for debugging.
 
 Related skills: `node-event-loop`, `js-async-concurrency`,

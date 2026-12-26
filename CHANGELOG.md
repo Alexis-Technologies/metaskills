@@ -7,6 +7,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-26
+
+A minor release: the skills follow `@alexify/wrpc` 4.1 and its worker threads. They described 4.0. No example
+broke, but what they said of threads, shared ports and SSE no longer held for wrpc.
+
+### Added
+
+- **`references/wrpc-threads.md` of `node-multithreading`**: a wrpc procedure that computes says
+  `worker: { exclusive: true }` and runs in a thread group. When to use one, the Fastify plugin, what a
+  handler finds in a thread, what a caller gets when one dies, and a group over your Piscina.
+- **Threads of one process** in `wrpc-cluster.md` of `node-scaling-highload`: a server in every thread,
+  `host.shared`, one port or several, and the limits that count per thread.
+- **The subpaths `/worker` and `/worker/piscina`**, the `worker` option of a procedure, `workers` and
+  `reusePort` of a server, and `WorkerError`, in `alexis-libraries`.
+- **The metrics `wrpc.worker.*`**, an alert on deaths, and the log event `worker.blocked`, in
+  `node-observability`.
+- **How thread groups stop**, in `node-graceful-shutdown`: after the `drain` of the Fastify plugin, with one
+  of their own, and a grace period that covers both.
+
+### Changed
+
+- **Piscina is the pool for work outside wrpc.** `node-multithreading` named it for every app. Worker threads
+  of wrpc are `@experimental`, so the skills pin `~4.1.1`. Replicas stay the default topology.
+
+### Fixed
+
+- **Threads can share a port.** `node-multithreading` and `node-scaling-highload` said that each needs its
+  own. On Linux with Node.js 22.12+ they share one through `reusePort`.
+- **SSE needs sticky routing between processes only.** Threads of one process hand a POST to the thread that
+  holds the channel. A broken stream resumed at another thread still gets a 409.
+- **A cancelled call does not always end its thread.** That holds for a task of Piscina with a `signal`, not
+  for a wrpc procedure.
+- **`connectChat` of `node-websocket-realtime` closes its client when the join is refused.** After a 403 the
+  client stayed open, out of reach of the caller, and kept reconnecting.
+
+### Upgrading from 1.4.0
+
+1. Move to `@alexify/wrpc` 4.1.1. Nothing has to change in a service without threads. Skip 4.1.0: there every
+   procedure with `worker` answers a 500 under an `auth` that has no `authenticate`.
+2. Pin `~4.1.1` once you use `/worker`.
+3. If your `authenticate` copies the principal, let it answer `null` for a `null` one. A bare
+   `{ ...principal }` admits an unknown token.
+4. Raise `FASTIFY_CLOSE_GRACE_DELAY` above the `drain` of the plugin and of the thread groups together.
+
 ## [1.4.0] - 2026-12-26
 
 A minor release: the skills follow `@alexify/kerberos` 5.0. They described 4.3, and the examples with a
@@ -468,7 +512,8 @@ The releases of the project this one was copied from, up to the commit of the fo
 - Autodetect IDE dirs and link skills without a menu prompt
 - Prune stale symlinks on re-run after package update
 
-[unreleased]: https://github.com/Alexis-Technologies/metaskills/compare/v1.4.0...HEAD
+[unreleased]: https://github.com/Alexis-Technologies/metaskills/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/Alexis-Technologies/metaskills/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/Alexis-Technologies/metaskills/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/Alexis-Technologies/metaskills/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/Alexis-Technologies/metaskills/compare/v1.1.2...v1.2.0
