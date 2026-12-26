@@ -1,7 +1,7 @@
 # wrpc across instances
 
 What `@alexify/wrpc` 4.1 offers once more than one process, or thread, serves realtime traffic. Checked on
-Node.js 24 and wrpc 4.1.0 with two instances over `MemoryBackplane` and with thread groups.
+Node.js 24 and wrpc 4.1.1 with two instances over `MemoryBackplane` and with thread groups.
 `createRedisSessionStore` ran with an ioredis-shaped fake on 4.0, `createRedisAdapter` over such a fake on
 2.2 only. A real Redis was not available.
 
@@ -124,7 +124,7 @@ const fastify = require('fastify');
 const { wrpcFastify } = require('@alexify/wrpc/fastify');
 const { serveWorker } = require('@alexify/wrpc/worker');
 
-const { auth } = require('./auth.js'); // { authenticate, authorize }: node-multithreading
+const { auth } = require('./auth.js'); // { authorize }: node-access-control
 const router = require('./router.js');
 
 const serve = async (host) => {

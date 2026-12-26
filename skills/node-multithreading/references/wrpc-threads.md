@@ -2,11 +2,12 @@
 
 Read this when a wrpc procedure computes, or when one process should serve wrpc from several threads.
 `@alexify/wrpc/worker` (4.1+) runs groups of threads over `node:worker_threads`, with nothing to
-install. The code and the answers below were checked on wrpc 4.1.0 and Piscina 5.4 over real sockets, on
+install. The code and the answers below were checked on wrpc 4.1.1 and Piscina 5.4 over real sockets, on
 Node.js 24. The cost of a call, `stallTimeout` of 10 s and what is said of uWebSockets.js are from its docs.
 
-**It is `@experimental`: the API may change in a minor.** Pin `~4.1.0` and read the changelog before
-moving. The rest of wrpc keeps semver.
+**It is `@experimental`: the API may change in a minor.** Pin `~4.1.1` and read the changelog before
+moving. Not 4.1.0: there every procedure with `worker` answers a 500 under an `auth` that has no
+`authenticate`. The rest of wrpc keeps semver.
 
 ## Which one
 
@@ -55,9 +56,6 @@ const fp = require('fastify-plugin');
 const { wrpcFastify } = require('@alexify/wrpc/fastify');
 const { createWorkers } = require('@alexify/wrpc/worker');
 
-// A copy a thread can be sent. null stays null: { ...null } would be a caller
-const authenticate = async (context, { principal }) => (principal === null ? null : { ...principal });
-
 const realtime = async (fastify, { router, authorize, size }) => {
   const groups = { cpu: { file: require.resolve('./cpu.js'), size } };
   const threads = createWorkers(groups, { logger: fastify.log });
@@ -67,19 +65,14 @@ const realtime = async (fastify, { router, authorize, size }) => {
   fastify.addHook('onClose', async () => {
     await threads.close({ drain: 5_000 });
   });
-  const auth = { authenticate, authorize };
-  await fastify.register(wrpcFastify, { router, workers: threads, auth, drain: 10_000 });
+  const options = { router, workers: threads, auth: { authorize }, drain: 10_000 };
+  await fastify.register(wrpcFastify, options);
   fastify.decorate('threads', threads);
 };
 
 module.exports = fp(realtime, { name: 'realtime' });
 ```
 
-- **Copy the principal under `auth`.** With no `authenticate` the principal is the live state of the
-  session, a proxy. wrpc 4.1.0 cannot clone it, and every procedure with `worker` answers a bare 500
-  (`context.principal cannot be cloned` in the log).
-- **Keep the `null` check in that copy.** Without it a request with an unknown token passed the identity
-  check as `{}`, where it must get 401.
 - Only the handler leaves. The session, hooks, rights, validation, `queue`, `timeout` and serialization
   stay in the thread of the connection. Nothing changes for the client.
 - Start in `onReady`: a group that lacks a procedure, or a file that does not load, then fails
@@ -102,11 +95,12 @@ module.exports = fp(realtime, { name: 'realtime' });
 
 | In a thread | |
 | --- | --- |
-| `args`, `principal`, `meta`, `state`, `method` | Copies. A function in them fails the call with a 500 |
+| `args`, `meta`, `state`, `method` | Copies. A function in them fails the call with a 500 |
 | `context.request` | `null`. There is no `fastify`, and no `fastify.db` |
 | `context.server.clients` | Throws. The clients are the other thread's |
 | `client.join()`, `client.ask()`, `startSession()`, `server.to(room).emit()` | A **promise**: `await` it |
-| `session.state` | A copy. A top-level key you set reaches the session. Return `{ ...state }`, never `state`: it cannot be cloned, a 500 |
+| `session.state` | A copy. A top-level key you set reaches the session. A change inside one does not: assign the whole branch |
+| `principal` | `session.state` itself, as without a thread. What an `authenticate` of yours answered is a copy, and setting a key on it saves nothing |
 | `signal`, `log` | As ever. A loop that computes hears no signal |
 
 `AsyncLocalStorage` does not cross. Return a large buffer with `transfer(value, [buffer])`: it is moved,

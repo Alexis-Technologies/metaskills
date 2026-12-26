@@ -29,7 +29,7 @@ versions match npm on that date. Before pinning, run `pnpm view <package> versio
 | Package | Version | Node.js | Status | Role |
 | --- | --- | --- | --- | --- |
 | `@alexify/kerberos` | 5.0.0 | 18+ | released | authorization policies |
-| `@alexify/wrpc` | 4.1.0 | **22+** | released, `/worker` experimental | realtime RPC |
+| `@alexify/wrpc` | 4.1.1 | **22+** | released, `/worker` experimental | realtime RPC |
 | `@alexify/migronaut` | 3.0.0 | **22.18+** | released | MongoDB migrations |
 | `@alexify/metaschema` | 4.0.0 | 18+ | released | single source of schemas |
 | `@alexify/protoarray` | 3.1.0 | 18+ | released | positional JSON serialization |

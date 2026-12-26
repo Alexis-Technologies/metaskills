@@ -77,7 +77,7 @@ Use the `preAuthorize` of `SKILL.md` in the `auth` option of the router. It runs
 and before the payload is parsed, for calls, subscriptions and inbound events, and also when wrpc is
 mounted in Fastify. Declare the rule in `auth: { authz }` of the procedure.
 
-Checked over a real WebSocket on wrpc 4.1.0 and Kerberos 5.0.0:
+Checked over a real WebSocket on wrpc 4.1.1 and Kerberos 5.0.0:
 
 | Caller | Guarded procedure | No `authz` | Bare function | Subscription |
 | --- | --- | --- | --- | --- |

@@ -1,7 +1,7 @@
 # @alexify/wrpc
 
 RPC protocol for Node.js and browsers: one router of procedures over WebSocket, HTTP, SSE,
-WebTransport, WebRTC, worker threads and brokers. Version 4.1.0, tag `v4.1.0`, **Node.js 22+**, no
+WebTransport, WebRTC, worker threads and brokers. Version 4.1.1, tag `v4.1.1`, **Node.js 22+**, no
 runtime dependencies, hosts injected. Uses `'use strict'` in `src/`, unlike the other libraries.
 
 | Entry | Holds |
@@ -46,7 +46,7 @@ const router = defineRouter(units, { auth: { authorize } });
 
 | Field of `auth` | Meaning |
 | --- | --- |
-| `authenticate(context, { session, credential, principal })` | returns the principal, or `null` for a 401. Needed for a JWT or for roles read per call |
+| `authenticate(context, { session, credential, principal })` | returns the principal, or `null` for a 401. Needed for a JWT or for roles read per call. `principal` is `null` for an unknown token: a bare `{ ...principal }` admits it |
 | `preAuthorize(context, principal, authz, extra)` | asked before the payload is parsed. `extra.args` is unvalidated |
 | `authorize(context, principal, authz, args, extra)` | asked with the validated args, before the queue |
 | `authz` | what a unit and a procedure declare. The two are merged |
@@ -130,23 +130,21 @@ FastifyRequest a call came with.
 
 ## Worker threads
 
-Since 4.1, `@experimental`: the API may change in a minor, so pin `~4.1.0`. A procedure that computes says
+Since 4.1, `@experimental`: the API may change in a minor, so pin `~4.1.1`. A procedure that computes says
 `worker: { exclusive: true }`, and the server gets the groups:
 
 ```js
 const { createWorkers } = require('@alexify/wrpc/worker');
 
 const threads = createWorkers({ cpu: { file: require.resolve('./cpu.js'), size: 3 } });
-const authenticate = async (context, { principal }) => (principal === null ? null : { ...principal });
-const auth = { authenticate, authorize };
+const auth = { authorize };
 const server = new Server({ router, workers: threads, auth, port: 8000, protocol: 'http' });
 await threads.start(); // cpu.js: module.exports = serveWorker({ router })
 await server.listen();
 ```
 
-- **`authenticate` answers a copy.** Without it `context.principal` is the live session state, which 4.1.0
-  cannot clone: under `auth` every procedure with `worker` answers a 500. Keep the `null` check: a bare
-  `{ ...principal }` admits an unknown token.
+- **Not on 4.1.0**: there every procedure with `worker` answers a 500 under an `auth` that has no
+  `authenticate`. Fixed in 4.1.1.
 - The handler works on copies, `context.request` is `null`, and `client.join()` and `startSession()` answer a
   promise. `threads.pool('cpu').run('unit/name', args)` asks no right.
 - A lost thread or a full queue is a 503 with `details.reason` `worker-*`. Close with

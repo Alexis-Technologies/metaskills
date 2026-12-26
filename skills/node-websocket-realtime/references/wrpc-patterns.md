@@ -1,7 +1,7 @@
 # wrpc patterns: a complete realtime service
 
 Read this when building or reviewing a service on `@alexify/wrpc` 4.x. The files below were run
-together on Node.js 24 against the real `wrpc` 4.1.0, `kerberos`, `metaschema` and Fastify, over real
+together on Node.js 24 against the real `wrpc` 4.1.1, `kerberos`, `metaschema` and Fastify, over real
 sockets. An app writes the same code as ESM TypeScript.
 
 ## Packets

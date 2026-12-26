@@ -29,7 +29,7 @@ broke, but what they said of threads, shared ports and SSE no longer held for wr
 ### Changed
 
 - **Piscina is the pool for work outside wrpc.** `node-multithreading` named it for every app. Worker threads
-  of wrpc are `@experimental`, so the skills pin `~4.1.0`. Replicas stay the default topology.
+  of wrpc are `@experimental`, so the skills pin `~4.1.1`. Replicas stay the default topology.
 
 ### Fixed
 
@@ -40,17 +40,13 @@ broke, but what they said of threads, shared ports and SSE no longer held for wr
 - **A cancelled call does not always end its thread.** That holds for a task of Piscina with a `signal`, not
   for a wrpc procedure.
 
-### Known issue of wrpc 4.1.0
-
-Under an `auth` policy with no `authenticate`, `context.principal` is the live session state, which cannot be
-cloned, and every procedure with `worker` answers a 500. The skills pass an `authenticate` that answers a
-copy, and keep its `null` check: without it an unknown token gets in.
-
 ### Upgrading from 1.4.0
 
-1. Move to `@alexify/wrpc` 4.1. Nothing has to change in a service without threads.
-2. Before the first `worker` procedure, add the `authenticate` of `references/wrpc-threads.md` to `auth`.
-3. Pin `~4.1.0` once you use `/worker`.
+1. Move to `@alexify/wrpc` 4.1.1. Nothing has to change in a service without threads. Skip 4.1.0: there every
+   procedure with `worker` answers a 500 under an `auth` that has no `authenticate`.
+2. Pin `~4.1.1` once you use `/worker`.
+3. If your `authenticate` copies the principal, let it answer `null` for a `null` one. A bare
+   `{ ...principal }` admits an unknown token.
 4. Raise `FASTIFY_CLOSE_GRACE_DELAY` above the `drain` of the plugin and of the thread groups together.
 
 ## [1.4.0] - 2026-12-26
