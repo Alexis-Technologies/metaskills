@@ -22,13 +22,13 @@ consumer is the Validation chain of `js-contracts-schemas`.
 
 ## Versions and status
 
-Read from each repository on 2026-12-25 (`package.json`, git tags, `CHANGELOG.md`). The released
+Read from each repository on 2026-12-26 (`package.json`, git tags, `CHANGELOG.md`). The released
 versions match npm on that date. Before pinning, run `pnpm view <package> version`, and read
 `node_modules/<package>/package.json` before trusting an API detail.
 
 | Package | Version | Node.js | Status | Role |
 | --- | --- | --- | --- | --- |
-| `@alexify/kerberos` | 4.3.0 | 18+ | released | authorization policies |
+| `@alexify/kerberos` | 5.0.0 | 18+ | released | authorization policies |
 | `@alexify/wrpc` | 4.0.0 | **22+** | released | realtime RPC |
 | `@alexify/migronaut` | 3.0.0 | **22.18+** | released | MongoDB migrations |
 | `@alexify/metaschema` | 4.0.0 | 18+ | released | single source of schemas |
@@ -95,16 +95,21 @@ show only what the caller may see.
 
 ```js
 const { Kerberos } = require('@alexify/kerberos');
+const { planner } = require('@alexify/kerberos/planning');
 
-const kerberos = new Kerberos(policies, derivedRoles, { onError: 'deny' });
+const kerberos = new Kerberos(policies, derivedRoles, { onError: 'deny', planner });
 const isAllowed = await kerberos.isAllowed({ principal, resource, action: 'delete' });
 const plan = await kerberos.planResources({ principal, resource: { kind: 'expense' }, action });
 ```
 
-- **Target 4.x.** Below 4.0 a `DENY` on a partial wildcard does not deny. Running it, `view:*` still
-  allowed `view:secret` on 1.0.0 (`alioth-api`) and on **2.0.1 (`auth8`)**, and denied it on 4.3.0.
-  On those consumers list actions in deny rules until the pin moves. The upgrade changes semantics.
-- `onError` defaults to `'throw'`. Set `'deny'`.
+- **Target 5.x.** Below 4.0 a `DENY` on a partial wildcard does not deny. Running it, `view:*` still
+  allowed `view:secret` on 1.0.0 (`alioth-api`) and on **2.0.1 (`auth8`)**. On those consumers list
+  actions in deny rules until the pin moves. 4.3.0 denies it, and still skips a misspelled `DENY` rule
+  and takes an `async` condition for a yes. 5.0 refuses both. The upgrade changes semantics.
+- The planner, the cache, the `$expr` codec, the logger and telemetry are subpaths since 5.0, passed as
+  options: `createLogger(pino())`, `createPolicyCache(store, { codec })`. A raw value is refused.
+- `onError` defaults to `'throw'`. Set `'deny'`. Malformed arguments throw either way: a principal needs
+  at least one role, and the resource of a check an `id`.
 - A function condition is `opaque` in a plan. Use `$expr` conditions for anything a list filter needs.
 - A plan inlines principal data. Keep it on the server.
 
@@ -256,6 +261,7 @@ A realtime write in an app:
 - `procedure({ access: 'admin' })`: it throws at build. Roles belong in `auth`.
 - Rights checked in a wrpc hook: a feed or a room goes on after the right is gone.
 - A `DENY` rule on `view:*` in a project pinned below Kerberos 4.
+- `cache`, `codec` or a Pino instance passed to `new Kerberos` directly: 5.0 refuses them.
 - Authorizing a list with `isAllowed` per row instead of `planResources`.
 - Writing a Zod, TypeBox or Ajv schema by hand next to a metaschema definition.
 - `model.dts` without `register()` of `/generators`.
@@ -271,7 +277,7 @@ A realtime write in an app:
 - [ ] The installed major is the one the code is written for.
 - [ ] Every non-public wrpc procedure declares an `authz`, and `authorize` refuses one that does not.
 - [ ] `introspection` is decided, and the session store is shared past one process.
-- [ ] Kerberos runs with `onError: 'deny'`, on 4.x, with policy tests that pin each deny.
+- [ ] Kerberos runs with `onError: 'deny'`, on 5.x, with policy tests that pin each deny.
 - [ ] Schemas come from metaschema; no second hand-written schema exists.
 - [ ] Validators are closed and declare `v`, `rev` and the timestamps.
 - [ ] Transactions pass `{ session }` on every driver call.

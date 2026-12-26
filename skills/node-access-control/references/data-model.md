@@ -29,7 +29,8 @@ a rank makes the highest action imply all the others.
 
 For a principal with active roles, record `r` of kind `K`, and action `a`:
 
-1. Load the principal's roles for the tenant from `memberships`, dropping inactive roles.
+1. Load the principal's roles for the tenant from `memberships`, dropping inactive roles. When none is
+   left, refuse here: Kerberos throws on an empty list instead of denying.
 2. Kerberos evaluates the `ResourcePolicy` of `K`: rules by role, derived roles by conditions on the
    record, and relation-backed roles through the resolver.
 3. Within a role, a deny beats an allow. Across roles, an allow from any role wins.

@@ -38,6 +38,8 @@ const accessPlugin = async (fastify, { kerberos, authenticate, publicPrefixes = 
     if (!access?.resource) throw fastify.httpErrors.forbidden();
     const principal = await authenticate(request);
     if (principal === null) throw fastify.httpErrors.unauthorized();
+    // Kerberos throws on an empty list, which would be a 500
+    if (principal.roles.length === 0) throw fastify.httpErrors.forbidden();
     const { resource: kind, action } = access;
     const resource = { id: kind, kind, attr: {} };
     const isAllowed = await kerberos.isAllowed({ principal, resource, action });
@@ -75,12 +77,13 @@ Use the `preAuthorize` of `SKILL.md` in the `auth` option of the router. It runs
 and before the payload is parsed, for calls, subscriptions and inbound events, and also when wrpc is
 mounted in Fastify. Declare the rule in `auth: { authz }` of the procedure.
 
-Checked over a real WebSocket on wrpc 4.0.0 and Kerberos 4.3.0:
+Checked over a real WebSocket on wrpc 4.0.0 and Kerberos 5.0.0:
 
 | Caller | Guarded procedure | No `authz` | Bare function | Subscription |
 | --- | --- | --- | --- | --- |
 | Anonymous | 401 | 401 | 401 | 401 |
 | Session without the role | 403 | 403 | 403 | 403 |
+| Session with no roles at all | 403 | 403 | 403 | 403 |
 | Session with the role | runs | 403 | 403 | runs, undeclared one 403 |
 
 Mounted in Fastify beside the `access` plugin above:
@@ -93,10 +96,10 @@ Mounted in Fastify beside the `access` plugin above:
 ## List endpoints: query plans
 
 `isAllowed` per row does not scale, and loading rows to filter them leaks through timing and memory.
-`planResources` turns the policy into a filter for the DAL:
+`planResources` turns the policy into a filter for the DAL. It needs the `planner` option of the engine:
 
 ```js
-const { PlanKind } = require('@alexify/kerberos');
+const { PlanKind } = require('@alexify/kerberos/planning');
 
 const ATTRIBUTE = 'request.resource.attr.';
 const RESOURCE_ID = 'request.resource.id';
@@ -162,7 +165,7 @@ const listPatients = async ({ kerberos, patients }, principal) => {
 - The tenant predicate is added even though the policy checks it too.
 - `opaque` (a JavaScript function condition) and `relation` operands throw instead of being dropped.
   Handle them by fetching a bounded candidate set and post-filtering with `checkResources`, or expand
-  relations first with `expandRelationOperands`.
+  relations first, as in [Relations](#relations-rebac).
 - MongoDB differs from JavaScript in two ways that can widen access. `{ a: { $eq: null } }` also
   matches a missing field, so null comparisons throw here. `$eq` also matches **inside an array**, so
   use `===` in policies only on scalar fields, and `.includes` for array attributes.
@@ -171,21 +174,33 @@ const listPatients = async ({ kerberos, patients }, principal) => {
 ## Stored policies
 
 ```js
-const { Kerberos, createSafeExprCodec } = require('@alexify/kerberos');
+const { Kerberos } = require('@alexify/kerberos');
+const { createPolicyCache } = require('@alexify/kerberos/caching');
+const { createSafeExprCodec } = require('@alexify/kerberos/codec');
 const jsep = require('jsep');
 
-const createEngine = (policies, derivedRoles, cache) => {
+const createEngine = (policies, derivedRoles, store) => {
   const codec = createSafeExprCodec({ jsep });
-  return new Kerberos(policies, derivedRoles, { cache, codec, onError: 'deny' });
+  const retry = { attempts: 3, timeoutMs: 500, breaker: true };
+  const cache = createPolicyCache(store, { codec, keyPrefix: 'authz:', retry });
+  return new Kerberos(policies, derivedRoles, { cache, onError: 'deny' });
 };
 ```
 
-- `cache` is anything with `get(key)`. Keys are `resource:<kind>:<version>:<scope>`,
-  `role:<role>:<version>:<scope>`, `principal:<id>:<version>:<scope>` and `derivedRoles:<name>`.
+- `store` is anything with `get(key)`. Keys are `resource:<kind>:<version>:<scope>`,
+  `role:<role>:<version>:<scope>`, `principal:<id>:<version>:<scope>` and `derivedRoles:<name>`, after
+  `keyPrefix`. Set the prefix when tenants or environments share one store.
 - Kerberos only reads. Storage, TTL and invalidation across instances are yours.
 - Stored conditions are `{ "$expr": "..." }` strings, evaluated by an allow-listing AST evaluator
   rather than `eval`. Still treat write access to the store as admin access.
-- Use `cacheKeyPrefix` when tenants or environments share one store.
+- **A lost policy may hold a deny.** Two options read a failure as "no such policy", and the parent scope
+  then decides: `retry.onExhausted: 'miss'` for a dead store, `onCorruptPolicy: 'miss'` for a broken
+  document. Keep the defaults, which fail and follow `onError`. `onCorruptPolicy: 'last-valid'` keeps
+  the last version this engine could read.
+- `breaker` stops asking a store that keeps failing, so requests do not wait out the retries. Reads then
+  fail at once with `ALX_ERR_UNAVAILABLE`.
+- Check a document before it is stored, with `serializePolicy(policy, { jsep })` of `/codec`, which parses
+  every expression, and the `createSchemas` of `/schemas`.
 
 ## Relations (ReBAC)
 
@@ -212,13 +227,36 @@ const tuples = [
   'report:r1#catalog@catalog:q3',
 ];
 
-const relations = new RelationResolver({ schema, tuples, onTruncated: 'throw' });
+const relations = new RelationResolver({ schema, tuples });
 const reportRoles = { name: 'report_roles', definitions: [{ name: 'REPORT_VIEWER', relation: 'view' }] };
 ```
 
-- A policy rule then uses `derivedRoles: ['REPORT_VIEWER']`, with `relations` passed to `Kerberos`.
-- Set `onTruncated: 'throw'` when lookups feed a filter. By default `lookupResources` silently stops at
-  `maxResults` (1000).
+A policy rule then uses `derivedRoles: ['REPORT_VIEWER']`, with `relations` passed to `Kerberos`. For a
+list, look the ids up and put them into the plan:
+
+```js
+const { expandRelationOperands } = require('@alexify/kerberos/planning');
+
+const planReports = async ({ kerberos, relations }, principal) => {
+  const resourceType = 'report';
+  const lookup = async ({ relation }) => {
+    const found = await relations.lookupResources({ principal, relation, resourceType });
+    const ids = [];
+    for (const reference of found) ids.push(reference.slice(resourceType.length + 1));
+    return ids;
+  };
+  const resource = { kind: resourceType };
+  const plan = await kerberos.planResources({ principal, resource, action: 'read' });
+  return expandRelationOperands(plan, lookup);
+};
+```
+
+- **`lookupResources` returns references (`report:r1`), and the filter compares ids (`r1`).** Cut the
+  type off. Left on, no row matches, and under a `DENY` rule that lets every forbidden row through.
+- A lookup over `maxResults` (1000) throws `ALX_ERR_RELATION_TRUNCATED`. Never pass
+  `onTruncated: 'ignore'` where the list feeds a filter: a cut list under a `DENY` allows the rest.
+- Tuples in a store: `cache: createCacheReader(store)` of `/caching`. It has no degraded mode, and
+  `createPolicyCache` is refused here.
 - Through a cache, a just-revoked subject may pass on another host until invalidation arrives. For
   revocation-sensitive checks, shorten that window or read the current state.
 

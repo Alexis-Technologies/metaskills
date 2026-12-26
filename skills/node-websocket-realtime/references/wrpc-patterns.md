@@ -52,8 +52,9 @@ const createAuthorize = ({ rooms }) => {
     if (context.method === 'system/introspect') return true;
     const load = loaders[authz?.resource];
     if (!load || !authz.action) return false;
-    const { id, attr } = await load(args);
     const { roles } = principal;
+    if (roles.length === 0) return false;
+    const { id, attr } = await load(args);
     const resource = { id, kind: authz.resource, attr };
     const caller = { id: principal.id, roles };
     return kerberos.isAllowed({ principal: caller, resource, action: authz.action });
@@ -71,7 +72,8 @@ module.exports = { createAuthorize };
   the feed with `403`. A hook runs once and has none of this, so keep rights out of hooks. wrpc before
   4.0 has no `auth`: there the same check is a router-level `preHandler` hook that throws `403`.
 - A function that throws an error with no status answers `503` with `reason: 'undecided'`, which a
-  client may retry. It never allows.
+  client may retry. It never allows. Kerberos throws on an empty `roles`, whatever `onError` says, so
+  refuse a session with no roles first.
 - `system/introspect` passes the policy too. Without that line `client.load()` gets `403`.
 - A procedure any session may call says `auth: { authorize: false }`, as `auth/signOut` does below. The
   identity is still checked.
@@ -85,15 +87,15 @@ module.exports = { createAuthorize };
 wrpc carries numeric codes on the wire. It reads the `code` of a `WrpcError`, and of any other error
 only a whole number from 400 to 599. A domain error with `code: 'ALX_ERR_PRECONDITION'`, or a driver's
 `11000`, reaches the client as `500 Internal Server Error`. Map it once, at the procedure boundary, with
-the table of `error-handling`:
+the table and the classes of `error-handling`:
 
 ```js
 // errors.js
 const { WrpcError } = require('@alexify/wrpc');
 
-// Any error reaches this lookup, so the table has no prototype keys
+const { DomainError, DalError } = require('./domain-errors.js');
+
 const WIRE_CODES = {
-  __proto__: null,
   ALX_ERR_VALIDATION: 400,
   ALX_ERR_AUTH: 401,
   ALX_ERR_FORBIDDEN: 403,
@@ -110,7 +112,9 @@ const withDomainErrors = (handler) => async (context, args) => {
   try {
     return await handler(context, args);
   } catch (error) {
-    const code = WIRE_CODES[error.code];
+    // A library throws ALX_ERR_VALIDATION too, and there it is a bug of ours: a 500
+    const isOwn = error instanceof DomainError || error instanceof DalError;
+    const code = isOwn ? WIRE_CODES[error.code] : undefined;
     if (code === undefined) throw error;
     throw new WrpcError(error.message, { code, details: error.details, cause: error });
   }
