@@ -39,6 +39,8 @@ broke, but what they said of threads, shared ports and SSE no longer held for wr
   holds the channel. A broken stream resumed at another thread still gets a 409.
 - **A cancelled call does not always end its thread.** That holds for a task of Piscina with a `signal`, not
   for a wrpc procedure.
+- **`connectChat` of `node-websocket-realtime` closes its client when the join is refused.** After a 403 the
+  client stayed open, out of reach of the caller, and kept reconnecting.
 
 ### Upgrading from 1.4.0
 
@@ -510,7 +512,7 @@ The releases of the project this one was copied from, up to the commit of the fo
 - Autodetect IDE dirs and link skills without a menu prompt
 - Prune stale symlinks on re-run after package update
 
-[unreleased]: https://github.com/Alexis-Technologies/metaskills/compare/v1.4.0...HEAD
+[unreleased]: https://github.com/Alexis-Technologies/metaskills/compare/v1.5.0...HEAD
 [1.5.0]: https://github.com/Alexis-Technologies/metaskills/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/Alexis-Technologies/metaskills/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/Alexis-Technologies/metaskills/compare/v1.2.0...v1.3.0

@@ -299,11 +299,16 @@ const connectChat = async (url, { headers, onMessage, onValue, onEnd }) => {
   const heartbeat = { interval: 20000, timeout: 5000 };
   const options = { headers, reconnect, heartbeat, callTimeout: 7000 };
   const client = await WrpcClient.connect(url, options);
-  await client.load('chat');
-  client.api.chat.on('message', onMessage); // listeners survive a reconnect
   const args = { room: 'general' };
   const join = () => client.api.chat.join(args);
-  await join();
+  try {
+    await client.load('chat');
+    client.api.chat.on('message', onMessage); // listeners survive a reconnect
+    await join();
+  } catch (error) {
+    client.close(); // the caller never gets it, and left open it keeps reconnecting
+    throw error;
+  }
   client.on('reconnect', () => join().catch(onEnd)); // rooms do not survive one
   const feed = client.api.chat.feed.subscribe(args, { onData: onValue, onError: onEnd });
   return { client, feed };
