@@ -1,34 +1,62 @@
 # @alexify/kerberos
 
 In-process authorization engine with Cerbos-shaped policies: RBAC, ABAC, derived roles, scopes,
-ReBAC and query plans. Version 4.3.0, tag `v4.3.0`, Node.js 18+, no runtime dependencies. Runs in
+ReBAC and query plans. Version 5.0.0, tag `v5.0.0`, Node.js 18+, no runtime dependencies. Runs in
 Node.js and the browser.
+
+The main entry is the engine alone. Its other parts are subpaths, and each connects through an option:
 
 | Entry | Holds |
 | --- | --- |
-| `@alexify/kerberos` | `Kerberos`, `Effect`, `PlanKind`, `createSafeExprCodec`, `serializePolicy`, `deserializePolicy`, `createCacheReader`, error classes |
-| `/tests` | `KerberosTests`, the declarative policy test runner |
+| `@alexify/kerberos` | `Kerberos`, `Effect`, the policy classes, the error classes |
+| `/planning` | `planner`, `PlanKind`, `expandRelationOperands`, `toCerbosQueryPlan` |
+| `/caching` | `createPolicyCache` for the engine, `createCacheReader` for the relation resolver |
+| `/codec` | `createSafeExprCodec`, `serializePolicy`, `deserializePolicy` |
+| `/logging`, `/telemetry` | `createLogger`, `createTelemetry` |
+| `/schemas` | `createSchemas(metaschema)`: the shapes of kerberos itself |
 | `/relations` | `RelationResolver`, the Zanzibar-lite ReBAC resolver |
+| `/tests` | `KerberosTests`, the declarative policy test runner |
 | `/cerbos` | `importCerbosPolicies`, YAML and CEL import |
 | `/loader` | `loadPolicyFile`, `loadPolicyDirectory`, `createPolicyBundle`, Node.js only |
 
-## Target 4.x
+## Target 5.x
 
-This skill targets 4.x. Below 4.0, a partial wildcard in a `DENY` rule does not deny:
+This skill targets 5.x. Older versions allow what a policy forbids. Below 4.0, a partial wildcard in a
+`DENY` rule does not deny:
 
 | Consumer | Pin | Installed | `DENY view:*` on `view:secret` |
 | --- | --- | --- | --- |
-| `alioth-api` | `^1.0.0` | 1.0.0 | **allowed** (fail-open) |
+| `alioth-api`, `alioth-web-app` | `^1.0.0` | 1.0.0 | **allowed** (fail-open) |
 | `auth8` | catalog `^2.0.1` | 2.0.1 | **allowed** (fail-open) |
-| this repository | | 4.3.0 | denied |
+| this skill | | 5.0.0 | denied |
 
-A caret range never crosses the major, so these consumers stay exposed until the pin changes. Until
-then, do not write partial-wildcard deny rules there. List the actions.
+4.3.0 denies that one and still skips what is broken. Run on both versions, each of these was **allowed**
+by 4.3.0 and is refused by 5.0.0:
 
-Upgrading is not a drop-in change. 4.0 resolves resource-policy conflicts per principal role,
-evaluates scoped policies per action and role, makes role policies a narrowing filter, and turns
-`Effect` and `PlanKind` into const objects. 3.0 throws on duplicate policy keys. Run the policy test
-suite of the app across the upgrade.
+- an `async` condition, whatever it resolves to, because a promise is truthy;
+- a `DENY` rule with `effect: 'DENY'`, with `role` for `roles`, or on a derived role nobody defines;
+- a corrupt cached policy, read as missing, so the parent scope decided.
+
+A caret range never crosses the major, so a consumer stays exposed until its pin changes. Until then,
+do not write partial-wildcard deny rules there. List the actions.
+
+Upgrading is not a drop-in change. 3.0 throws on duplicate policy keys. 4.0 resolves resource-policy
+conflicts per principal role, evaluates scoped policies per action and role, makes role policies a
+narrowing filter, and turns `Effect` and `PlanKind` into const objects. 5.0 moves options and imports,
+and refuses broken policies and arguments:
+
+| 4.x | 5.0 |
+| --- | --- |
+| `logger: pino()`, `logger: true` | `logger: createLogger(pino())`, `createLogger()` |
+| `telemetry: { api }` | `telemetry: createTelemetry({ api })` |
+| `cache`, `codec`, `cacheKeyPrefix`, `cacheRetry` | `cache: createPolicyCache(store, { codec, keyPrefix, retry })` |
+| `codec: { jsep }` | `codec: createSafeExprCodec({ jsep })`, inside `createPolicyCache` |
+| `planResources` out of the box | `planner` of `/planning` as an option |
+| `cache` of a `RelationResolver` | `cache: createCacheReader(store, retry)` |
+| `z`, `ajv`, `typebox` and the schema builders | deleted: the engine checks every shape itself |
+
+An option of 4.x is refused at construction, and the message names its replacement. Start the app once
+and run its policy tests across the upgrade.
 
 ## When to choose it
 
@@ -71,18 +99,84 @@ await kerberos.isAllowed({ principal, resource, action: 'delete' }); // true
 | --- | --- |
 | `isAllowed({ principal, resource, action })` | `Promise<boolean>` |
 | `checkResources({ principal, resources: [{ resource, actions }] }, effectAsBoolean?)` | `{ kerberosCallId, results: [{ resource, actions, outputs }] }` |
-| `planResources({ principal, resource: { kind }, action })` | `{ filter: { kind, condition } }` |
+| `planResources({ principal, resource: { kind }, action })` | `{ filter: { kind, condition } }`, needs `planner` |
 | `on`, `once`, `off` | lifecycle events that never affect a decision |
 
-Options worth setting: `onError`, `logger` (a Pino instance gets one structured audit entry per
-action), `hooks`, `hooksTimeoutMs`, `relationsTimeoutMs`, `maxConcurrency`, `cache` with `codec` for
-stored policies, `schemas` for attribute enforcement.
+An engine with its parts:
 
-4.3 exports Zod, TypeBox and JSON Schema builders of its own policy DSL and requests
-(`ZodSchemas`, `TypeBoxSchemas`, `JsonSchemas`, and a set per part such as
-`ResourcePolicyJsonSchemas`), with the Zod or TypeBox module injected. They describe kerberos
-policies, not the application's data, so they are not a second source of its schemas. Support for
-metaschema beside them is planned; until it ships, use them as they are.
+```js
+const jsep = require('jsep');
+const { Kerberos } = require('@alexify/kerberos');
+const { createPolicyCache } = require('@alexify/kerberos/caching');
+const { createSafeExprCodec } = require('@alexify/kerberos/codec');
+const { createLogger } = require('@alexify/kerberos/logging');
+const { planner } = require('@alexify/kerberos/planning');
+
+const createEngine = ({ policies, derivedRoles, store, logger }) => {
+  const codec = createSafeExprCodec({ jsep });
+  return new Kerberos(policies, derivedRoles, {
+    onError: 'deny',
+    planner,
+    logger: createLogger(logger), // Pino: one structured audit entry per action
+    cache: createPolicyCache(store, { codec, keyPrefix: 'authz:' }),
+  });
+};
+```
+
+- Pass only the parts the app uses. An unknown option throws, so `{ onerror: 'deny' }` cannot switch a
+  protection off.
+- Every wait has a limit: `relationsTimeoutMs` and `hooksTimeoutMs` 5000, `retry.timeoutMs` of a cache
+  1000. `maxConcurrency` is 64. `0` waits without a limit.
+- `logger: false` also silences the console warnings about a failing listener or hook.
+- On Node.js every event is also published on `alexify:kerberos:request`, `:decision`, `:plan`,
+  `:relations` and `:cache` of `node:diagnostics_channel`.
+
+## Attribute schemas
+
+The engine checks the shape of policies and arguments, not the data in `attr`. A condition that
+compares two missing attributes holds, because `undefined === undefined`. Declare what the attributes
+are, with metaschema:
+
+```js
+const { Kerberos } = require('@alexify/kerberos');
+const { Schema } = require('@alexify/metaschema');
+
+const Struct = { unknown: 'ignore' }; // or an attribute the schema does not name is a refusal
+const definitions = {
+  staff: Schema.from({ Struct, tenantId: 'string' }),
+  invoice: Schema.from({ Struct, tenantId: 'string', status: 'string' }),
+};
+
+const isSameTenant = ({ P, R }) => R.attr.tenantId === P.attr.tenantId;
+const condition = { match: isSameTenant };
+const invoicePolicy = {
+  resourcePolicy: {
+    resource: 'invoice',
+    version: 'default',
+    schemas: {
+      principalSchema: { ref: 'staff' },
+      resourceSchema: { ref: 'invoice', ignoreWhen: { actions: ['use', 'create'] } },
+    },
+    rules: [
+      { actions: ['use'], effect: 'EFFECT_ALLOW', roles: ['accountant'] },
+      { actions: ['read'], effect: 'EFFECT_ALLOW', roles: ['accountant'], condition },
+    ],
+  },
+};
+
+const options = { onError: 'deny', schemas: { definitions, enforcement: 'reject' } };
+const kerberos = new Kerberos([invoicePolicy], [], options);
+```
+
+- Under `'reject'` bad attributes deny every action of that resource. `'warn'` only reports.
+- `ignoreWhen` lets a check without a record through, such as the boundary action `use`. The principal
+  is still checked, so it carries its `attr` there too.
+- Only the verdict counts: defaults and coercion of the schema do not reach the conditions. A schema
+  that answers with a promise is refused.
+- A definition is a Standard Schema, a function or, through `schemas.compile`, a JSON Schema. Generate it
+  from metaschema like any other schema of the app (`js-contracts-schemas`).
+- `createSchemas(metaschema)` of `/schemas` describes kerberos's own documents and arguments. Use it to
+  check a policy before it is stored: `documents.resourcePolicy.check(body).errors`.
 
 ## In a wrpc procedure
 
@@ -96,6 +190,7 @@ const authorize = async (context, principal, authz) => {
   if (context.method === 'system/introspect') return true;
   if (!authz?.resource || !authz.action) return false;
   const { id, roles } = principal;
+  if (roles.length === 0) return false; // Kerberos throws on an empty list
   const resource = { id: authz.resource, kind: authz.resource, attr: {} };
   return kerberos.isAllowed({ principal: { id, roles }, resource, action: authz.action });
 };
@@ -112,7 +207,8 @@ const router = defineRouter(units, { auth: { authorize } });
 - A question that needs no args belongs in `preAuthorize(context, principal, authz)`, asked before the
   payload is parsed.
 - With `onError: 'deny'` a failing condition is a `403`. An `authorize` that throws is a `503`
-  `undecided`, never a yes.
+  `undecided`, never a yes, and a client may retry it. That is what a session with no roles gets
+  without its line above.
 - Both are asked again while a feed or a `context.join` room lasts, and at once after
   `recheck({ subject })`. A hook is asked once, so keep rights out of hooks.
 
@@ -125,10 +221,11 @@ syncom unit declares no `authz`. Mount it as `{ ...unit, auth: { authorize: fals
 
 ## List endpoints: query plans
 
-`isAllowed` per row does not scale. `planResources` turns the policy into a filter for the DAL:
+`isAllowed` per row does not scale. `planResources` turns the policy into a filter for the DAL. It needs
+the `planner` option: without it the call rejects, under `onError: 'deny'` too.
 
 ```js
-const { PlanKind } = require('@alexify/kerberos');
+const { PlanKind } = require('@alexify/kerberos/planning');
 
 const ATTRIBUTE = 'request.resource.attr.';
 const RESOURCE_ID = 'request.resource.id';
@@ -192,16 +289,45 @@ const planToFilter = (plan) => {
   use `===` in policies only on scalar fields.
 - A JavaScript function condition is `opaque` in the plan. Write conditions the planner must see as
   `{ $expr: "R.attr.ownerId === P.id" }` and load them with
-  `deserializePolicy(policy, createSafeExprCodec({ jsep }))`. `jsep` is injected by the app.
+  `deserializePolicy(policy, createSafeExprCodec({ jsep }))` of `/codec`. `jsep` is injected by the app.
 - `opaque` and `relation` operands cannot become a filter. Fail, or fetch and post-filter with
-  `checkResources`.
+  `checkResources`. `expandRelationOperands` turns a `relation` into a list of ids, and its lookup must
+  return bare ids: `node-access-control` has the code.
 - A plan inlines values derived from the principal. Keep it on the server.
+
+## Errors
+
+Every error has a `code` that starts with `ALX_ERR_`. Match on it, never on the message. What a condition,
+a resolver or a driver threw is in `error.cause`.
+
+| Class | Codes | Follows `onError` |
+| --- | --- | --- |
+| `KerberosConfigError` | `ALX_ERR_INVALID_OPTION`, `ALX_ERR_INVALID_ARGUMENT` | no, thrown where the mistake is |
+| `KerberosValidationError` | `ALX_ERR_VALIDATION`, `ALX_ERR_SCHEMA_NOT_FOUND` | **no, always thrown** |
+| `KerberosPolicyError` | `ALX_ERR_INVALID_POLICY`, `ALX_ERR_UNRESOLVED_DERIVED_ROLE` | no for a policy in code: thrown at construction |
+| `KerberosPolicyError` | `ALX_ERR_ASYNC_CONDITION`, `ALX_ERR_CONDITION_FAILED` | yes |
+| `KerberosCacheError` | `ALX_ERR_CACHE_READ`, `ALX_ERR_CACHE_TIMEOUT`, `ALX_ERR_UNAVAILABLE` | yes |
+| `KerberosCodecError` | `ALX_ERR_CORRUPT_DOCUMENT` | yes |
+| `KerberosExprError` | `ALX_ERR_EXPR_TYPE`, `ALX_ERR_EXPR_SYNTAX`, `ALX_ERR_EXPR_FORBIDDEN` | yes while a condition runs |
+| `KerberosRelationsError` | `ALX_ERR_RELATION_TRUNCATED`, `ALX_ERR_RELATION_TIMEOUT`, `ALX_ERR_RELATION_LOOKUP` | yes in a check |
+
+These are errors of the server. `ALX_ERR_VALIDATION` here means that the app built a wrong request, so an
+error boundary maps codes to a 4xx only for its own classes (`error-handling`).
 
 ## Gotchas
 
 - `onError` defaults to `'throw'`: a throwing condition rejects the call. Set `'deny'` in production
-  so an evaluation error is a refusal.
+  so an evaluation error is a refusal. It does not cover malformed arguments.
+- **`roles` must not be empty.** Refuse an account with no roles before the call, or give every account
+  a base role. A visitor who is not signed in gets a role of your own, such as `anonymous`.
+- A check needs `resource.id`. For an object that does not exist yet pass a placeholder:
+  `{ kind: 'expense', id: 'new', attr: draft }`. Skip `checkResources` when the list is empty.
+- Conditions are synchronous. Load the data first and pass it as an attribute, or use a relation.
+- A `{ $expr }` must give a boolean, so compare explicitly (`R.attr.isPublic === true`), and nothing may
+  stand beside it. A policy that holds one goes through `deserializePolicy` first. `undefined` is outside
+  its allowlist: write `P.attr.tenantId && R.attr.tenantId === P.attr.tenantId`.
 - No matching policy means deny, for an empty policy set too.
+- A rule that names both `roles` and `derivedRoles` fires for either.
 - Name matching is a glob by segment: `view:*` matches `view:public`, not `view` or `view:a:b`. `**`
   crosses segments, a bare `*` matches anything.
 - Kinds are sanitized on both sides: `a-b` and `a_b` are one resource, and duplicates throw.

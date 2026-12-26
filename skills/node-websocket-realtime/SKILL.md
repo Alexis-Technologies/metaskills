@@ -199,9 +199,10 @@ The full service, run over real sockets, is in `references/wrpc-patterns.md`.
 const authorize = async (context, principal, authz, args) => {
   if (context.method === 'system/introspect') return true; // or load() gets 403
   if (authz?.resource !== 'room' || !authz.action) return false; // no rule, no access
+  const { id, roles } = principal; // the session's state: startSession(undefined, { id, roles })
+  if (roles.length === 0) return false; // Kerberos throws on an empty list: a 503, not a 403
   const attr = { members: await rooms.members(args.room) };
   const resource = { id: args.room, kind: 'room', attr };
-  const { id, roles } = principal; // the session's state: startSession(undefined, { id, roles })
   return kerberos.isAllowed({ principal: { id, roles }, resource, action: authz.action });
 };
 

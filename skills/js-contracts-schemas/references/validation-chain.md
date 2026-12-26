@@ -233,6 +233,13 @@ only where a level sets `validation: { output: true }`, and then a bad result is
 issue, from a `validate` that threw, carries the thrown text (a driver's error) as its message: map
 it to 500 or a generic text at the boundary.
 
+## Kerberos attributes
+
+`@alexify/kerberos` 5 takes a `Schema` as it is in `schemas: { definitions }`, to check the `attr` of
+principals and resources before a policy reads them. Pass `{ Struct: { unknown: 'ignore' } }`: a closed
+schema denies every request that carries one attribute more. Only the verdict is used, so defaults do
+not reach the conditions. The code is in `alexis-libraries`.
+
 ## Frontend
 
 Standard Schema, with no generated code. TanStack Form and other consumers of the specification take

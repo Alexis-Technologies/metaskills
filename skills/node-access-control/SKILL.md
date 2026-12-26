@@ -19,9 +19,9 @@ More code: [references/framework-integration.md](references/framework-integratio
 query plans, stored policies, relations),
 [references/data-model.md](references/data-model.md) (collections, grants, journal).
 
-**Target Kerberos 4.x.** Below 4.0 a partial-wildcard deny (`view:*`) does not deny. `auth8` still pins
-`^2.0.1`: until that changes, list actions in deny rules there, and run the policy tests across the
-upgrade, because 4.0 changed conflict resolution.
+**Target Kerberos 5.x.** Below 4.0 a partial-wildcard deny (`view:*`) does not deny, and 4.3 still skips
+a misspelled deny rule. `auth8` still pins `^2.0.1`: until that changes, list actions in deny rules
+there, and run the policy tests across the upgrade. What moved is in `alexis-libraries`.
 
 ## Rules
 
@@ -44,7 +44,9 @@ upgrade, because 4.0 changed conflict resolution.
 - Take identity, tenant and roles from the server-side session, never from arguments, headers or the
   client.
 - Set `onError: 'deny'`. The default is `'throw'`, so a failing condition or cache would surface as
-  a 500 rather than a refusal.
+  a 500 rather than a refusal. Malformed arguments throw either way.
+- **Refuse a principal with no roles before the check.** Kerberos throws on an empty `roles`, so an
+  account whose last role was revoked gets a 500 from Fastify and a retryable 503 from wrpc, not a 403.
 
 ### wrpc: `access` is not authorization
 
@@ -81,7 +83,11 @@ a graph, such as a team that sees a folder of records.
   uses `roles: ['*']`.
 - A `RolePolicy` narrows only its own role. A user with `auditor` and `editor` can still do what
   `editor` allows. Keep separation of duties by not granting both roles.
-- A condition that reads a missing attribute sees `undefined`. Load the record first.
+- A condition that reads a missing attribute sees `undefined`. Load the record first. **Two missing
+  attributes are equal:** `R.attr.tenantId === P.attr.tenantId` allows when neither side has a tenant.
+  Test the principal's side first, as `SAME_TENANT` below does, or declare the attributes with the
+  `schemas` option (`alexis-libraries`).
+- Conditions are synchronous. An `async` one is refused.
 - **`[].every(...)` is `true`.** A condition such as `R.attr.ids.every(isMember)` grants access on an
   empty list. Require a non-empty list.
 - Name globs work by segment: `read:*` matches `read:name`, not `read` or `read:a:b`.
@@ -94,7 +100,7 @@ a graph, such as a team that sees a folder of records.
   session, and never trust roles from JWT claims: they stay valid until the token expires.
 - Revoke immediately: update the account's roles and revoke its sessions, including live WebSocket
   connections on every instance.
-- Static policies live in code and ship by deploy. Stored policies go through the `cache` option with
+- Static policies live in code and ship by deploy. Stored policies go through `createPolicyCache` with
   a `codec`. Kerberos only reads them, so invalidation is yours, and the staleness window equals your
   invalidation delay. Keep revocation-sensitive rules out of a slow cache.
 - Bound session lifetime (hours, not months) so stale state ages out even if an invalidation is
@@ -125,8 +131,9 @@ a graph, such as a team that sees a folder of records.
   what changed, from which IP. Append-only, separate from application logs, readable by an `auditor`
   role that has no write rights.
 - Write the journal entry in the same transaction as the change it records.
-- Kerberos gives the decision trail: a Pino `logger` gets one structured entry per action, the
-  `decision` event feeds metrics, and an awaited `afterRequest` hook suits a blocking audit sink.
+- Kerberos gives the decision trail: `logger: createLogger(pino())` writes one structured entry per
+  action, the `decision` event feeds metrics, and an awaited `afterRequest` hook suits a blocking audit
+  sink.
 - Support impersonation is an explicit permission: time-limited, visible to the user, and journaled.
 - Serve admin and infrastructure APIs from a separate process or port with its own database role and
   OS rights (see `node-security`).
@@ -136,10 +143,12 @@ a graph, such as a team that sees a folder of records.
 ### Policy: independent actions, a read-only auditor
 
 ```js
-const { Kerberos, createSafeExprCodec, deserializePolicy } = require('@alexify/kerberos');
+const { Kerberos } = require('@alexify/kerberos');
+const { createSafeExprCodec, deserializePolicy } = require('@alexify/kerberos/codec');
+const { planner } = require('@alexify/kerberos/planning');
 const jsep = require('jsep');
 
-const SAME_TENANT = 'R.attr.tenantId === P.attr.tenantId';
+const SAME_TENANT = 'P.attr.tenantId && R.attr.tenantId === P.attr.tenantId';
 const ALLOW = 'EFFECT_ALLOW';
 
 const tenantRole = (name, parent, extra = '') => {
@@ -182,11 +191,11 @@ const patientPolicy = {
 const codec = createSafeExprCodec({ jsep });
 const policies = [deserializePolicy(patientPolicy, codec)];
 const derivedRoles = [deserializePolicy(careRoles, codec)];
-const kerberos = new Kerberos(policies, derivedRoles, { onError: 'deny' });
+const kerberos = new Kerberos(policies, derivedRoles, { onError: 'deny', planner });
 ```
 
 The auditor can `read` and `audit`, and is denied `update` and `delete`. `jsep` is a dependency of the
-app, injected into the codec.
+app, injected into the codec. `planner` is what `planResources` needs.
 
 ### wrpc: fail-closed authorization policy
 
@@ -195,6 +204,7 @@ const preAuthorize = async (context, principal, authz) => {
   if (context.method === 'system/introspect') return true;
   if (!authz?.resource || !authz.action) return false; // no rule, no access
   const { id, roles } = principal; // the session's state
+  if (roles.length === 0) return false; // Kerberos would throw: a 503
   const resource = { id: authz.resource, kind: authz.resource, attr: {} };
   return kerberos.isAllowed({ principal: { id, roles }, resource, action: authz.action });
 };
@@ -293,7 +303,7 @@ const updatePatient = async ({ kerberos, patients, journal, transaction }, user,
 
 - [ ] Every route and procedure declares access; missing means refused; public ones are reviewed
 - [ ] wrpc has an `auth` policy that refuses a procedure with no `authz`
-- [ ] Kerberos 4.x with `onError: 'deny'`
+- [ ] Kerberos 5.x with `onError: 'deny'`, and a principal with no roles gets a 403
 - [ ] Code references actions, not role names
 - [ ] No action implies another; the auditor has no write action
 - [ ] Denies that must always hold use `roles: ['*']`

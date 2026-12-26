@@ -103,9 +103,21 @@ injected by the caller, and there are no runtime dependencies. The app wraps it
 in a plugin:
 
 ```ts
+import { Kerberos } from '@alexify/kerberos';
+import { createPolicyCache } from '@alexify/kerberos/caching';
+import { createSafeExprCodec } from '@alexify/kerberos/codec';
+import { createLogger } from '@alexify/kerberos/logging';
+import fp from 'fastify-plugin';
+import jsep from 'jsep';
+
 export default fp(
   async (fastify) => {
-    const kerberos = new Kerberos(policies, derivedRoles, { logger: fastify.log, cache: fastify.cache });
+    const codec = createSafeExprCodec({ jsep });
+    const kerberos = new Kerberos(policies, derivedRoles, {
+      onError: 'deny',
+      logger: createLogger(fastify.log),
+      cache: createPolicyCache(fastify.cache, { codec }),
+    });
     fastify.decorate('kerberos', kerberos);
   },
   { name: 'kerberos', dependencies: ['config', 'cache'] },

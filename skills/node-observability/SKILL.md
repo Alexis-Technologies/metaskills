@@ -181,16 +181,30 @@ there costs nothing.
 ```js
 const diagnostics = require('node:diagnostics_channel');
 
-const queryChannel = diagnostics.channel('alexify:kerberos:check');
+// alexify:<package>:<topic>, here of a package called example
+const requestChannel = diagnostics.channel('alexify:example:request');
 
-const check = async (request) => {
+const request = async (args) => {
   const start = performance.now();
-  const result = await evaluate(request);
-  if (queryChannel.hasSubscribers) {
-    queryChannel.publish({ action: request.action, durationMs: performance.now() - start });
+  const result = await execute(args);
+  if (requestChannel.hasSubscribers) {
+    requestChannel.publish({ event: 'request:end', durationMs: performance.now() - start });
   }
   return result;
 };
+```
+
+The app subscribes by the documented name. A wrong name is not an error, only silence, so take it from
+the library's docs. `@alexify/kerberos` 5 publishes on `alexify:kerberos:request`, `:decision`, `:plan`,
+`:relations` and `:cache`, with ids and never attributes:
+
+```js
+const onRequest = ({ event, source, reqKind, durationMs, success }) => {
+  if (event !== 'request:end' || source !== 'engine') return;
+  authorizationDuration.record(durationMs, { kind: reqKind, success });
+};
+
+diagnostics.subscribe('alexify:kerberos:request', onRequest);
 ```
 
 ## Anti-patterns

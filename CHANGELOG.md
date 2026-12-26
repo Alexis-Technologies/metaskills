@@ -7,6 +7,59 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-26
+
+A minor release: the skills follow `@alexify/kerberos` 5.0. They described 4.3, and the examples with a
+query plan, a stored policy or a logger no longer worked.
+
+### Changed
+
+- **The skills target Kerberos 5.x.** `alexis-libraries` and `node-access-control` say why 4.3.0 is not
+  enough either. Run on both versions, 4.3.0 allowed what an `async` condition, a misspelled `DENY` rule
+  or a corrupt cached policy had to refuse.
+- **The parts of the engine come from subpaths**: `planner` and `PlanKind` of `/planning`,
+  `createPolicyCache` and `createCacheReader` of `/caching`, `createSafeExprCodec` and
+  `deserializePolicy` of `/codec`, `createLogger` of `/logging`. Every example follows, the Fastify plugin
+  of `node-layered-architecture` included.
+- **Attribute schemas come from metaschema.** The schema builders of 4.3 are gone, and with them the
+  advice to use them as they are. `alexis-libraries` shows the `schemas` option and `createSchemas`.
+
+### Added
+
+- **A table from 4.x to 5.0** and a table of the `ALX_ERR_*` codes with what follows `onError`, in
+  `alexis-libraries`.
+- **What `onCorruptPolicy`, `onExhausted` and `breaker` of a policy cache decide**, in
+  `node-access-control`: two of them can turn a lost deny into an allow.
+- **A list through relations.** `planReports` of `node-access-control` expands a `relation` operand and
+  cuts the type off the references of `lookupResources`. Left on, a `DENY` lets every forbidden row
+  through.
+
+### Fixed
+
+- **A session with no roles gets a 403.** Kerberos 5.0 throws on an empty `roles`, whatever `onError`
+  says, so the guards of the skills answered 500 in Fastify and a retryable 503 in wrpc. They refuse
+  before the call.
+- **The tenant rule of `node-access-control` allowed when both tenants were missing**, since
+  `undefined === undefined`. It tests the principal's side first.
+- **`withDomainErrors` of `node-websocket-realtime` maps only `DomainError` and `DalError`**, as
+  `error-handling` asks. By code alone, an `ALX_ERR_VALIDATION` of a library reached the client as a 400.
+- **`onTruncated` of a `RelationResolver` defaults to `'throw'`.** The skill said that a lookup stops
+  silently.
+- **The channel of `node-observability` did not exist.** `alexify:kerberos:check` is replaced by a neutral
+  example for a library, and by a subscriber of the real `alexify:kerberos:request`.
+
+### Upgrading from 1.3.0
+
+1. Move to `@alexify/kerberos` 5 with the table in `references/kerberos.md` of `alexis-libraries`, and
+   start the app once: an option of 4.x is refused at construction.
+2. Pass `planner` where the code calls `planResources`.
+3. Refuse a principal with no roles before `isAllowed`, or give every account a base role.
+4. Pass `id: 'new'` in a check of an object that does not exist yet, and skip `checkResources` for an
+   empty list.
+5. Cut the type off what `lookupResources` returns before it goes into a filter.
+6. Guard a comparison of two attributes that may both be missing.
+7. Map error codes to a 4xx only for your own classes.
+
 ## [1.3.0] - 2026-12-25
 
 A minor release: the skills follow `@alexify/wrpc` 4.0, `@alexify/protoarray` 3.1 and
@@ -415,7 +468,8 @@ The releases of the project this one was copied from, up to the commit of the fo
 - Autodetect IDE dirs and link skills without a menu prompt
 - Prune stale symlinks on re-run after package update
 
-[unreleased]: https://github.com/Alexis-Technologies/metaskills/compare/v1.3.0...HEAD
+[unreleased]: https://github.com/Alexis-Technologies/metaskills/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/Alexis-Technologies/metaskills/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/Alexis-Technologies/metaskills/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/Alexis-Technologies/metaskills/compare/v1.1.2...v1.2.0
 [1.1.2]: https://github.com/Alexis-Technologies/metaskills/compare/v1.1.1...v1.1.2
