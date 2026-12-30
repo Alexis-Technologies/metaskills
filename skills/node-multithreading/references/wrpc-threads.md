@@ -2,12 +2,12 @@
 
 Read this when a wrpc procedure computes, or when one process should serve wrpc from several threads.
 `@alexify/wrpc/worker` (4.1+) runs groups of threads over `node:worker_threads`, with nothing to
-install. The code and the answers below were checked on wrpc 4.1.1 and Piscina 5.4 over real sockets, on
+install. The code and the answers below were checked on wrpc 5.1.0 and Piscina 5.4 over real sockets, on
 Node.js 24. The cost of a call, `stallTimeout` of 10 s and what is said of uWebSockets.js are from its docs.
 
-**It is `@experimental`: the API may change in a minor.** Pin `~4.1.1` and read the changelog before
-moving. Not 4.1.0: there every procedure with `worker` answers a 500 under an `auth` that has no
-`authenticate`. The rest of wrpc keeps semver.
+**It is `@experimental`: the API may change in a minor.** Pin `~5.1.0` and read the changelog before
+moving. The rest of wrpc keeps semver. In a browser the same subpath holds something else, and stable: one
+connection for every tab (`js-local-first-sync`).
 
 ## Which one
 
@@ -126,8 +126,8 @@ it ignores the `timeout` and `worker` of the procedure. In a route, authorize fi
 | `timeout` passes, or the caller cancels | 408, or nothing | The thread stays. It is ended only if it answers no ping for `stallTimeout` (10 s) |
 | No thread stays up | 503, `worker-unavailable` | `threads.healthy` is `false`: put it into readiness |
 
-- **`worker-lost` is not retried for you**: the handler may have written something already. Turn on the
-  client's `retry` only for calls that are idempotent.
+- **`worker-lost` is a 503, and a client with `retry` sends the call again**, though the handler may have
+  written something already. Such a call says `{ retry: false }`. Without `retry` it only rejects.
 - A long computation that somebody still waits for is left alone, however long it takes.
 - `WorkerError` (`ALX_ERR_WORKER_START`) from `start()` holds in `cause` what the thread said.
 - `threads.restart('cpu', { drain })` replaces the threads one by one.
@@ -155,7 +155,9 @@ await piscina.close(); // and only then
 
 - `rest: { lifecycle: 'fastify' }` refuses a procedure with `worker`.
 - A server with such a procedure and no `workers` option does not start.
-- A client reaches a service in a thread with `connect('worker://cpu', { transport: 'worker', workers })`.
-  Nobody is trusted for being in the same process: pass its `headers`, or vouch for it with `session`. The
-  `auth` you gave the app's server does not apply there: give it to `serveWorker` or to the router too.
+- A client reaches a service in a thread with
+  `connect('worker://cpu', { transport: ClientWorkerTransport, workers })`, the class from
+  `@alexify/wrpc/worker`. The name `'worker'` is refused since 5.0. Nobody is trusted for being in the
+  same process: pass its `headers`, or vouch for it with `session`. The `auth` you gave the app's server
+  does not apply there: give it to `serveWorker` or to the router too.
 - uWebSockets.js: a thread that dies with an open app ends the whole process.

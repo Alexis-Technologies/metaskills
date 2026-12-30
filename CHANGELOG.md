@@ -7,6 +7,59 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-30
+
+A minor release: the skills follow `@alexify/wrpc` 5.1 and the `main` of `@alexify/syncom`. They described
+wrpc 4.1 and an older syncom, and several examples no longer started. A server on wrpc needs no change. A
+client does.
+
+### Changed
+
+- **A wrpc client takes what it uses as a value** since 5.0: a transport class, `defineHooks()`,
+  `createTelemetry()`. `transport: ['ws', 'sse']`, bare `hooks` and `connect(url, { worker })` are a
+  `ConfigError`. `alexis-libraries` has the table from 4.x, and every example follows it.
+- **An app on syncom opens offline without a loop of its own.** `WrpcClient.start()` with `retry` replaces
+  the `keepDialing` of `js-local-first-sync`.
+- **Rights in syncom belong to the user.** `unit({ authorize })` is refused. The `auth` policy of wrpc says who
+  may call, `unit({ scopes })` what the user may have, and `authorizeWrite` reads `peer.principal`.
+- **`retry` of a wrpc client** holds for feeds since 4.2, so the skills turn it on for them and give every
+  write `{ retry: false }`.
+- **Worker threads of wrpc** stay `@experimental`. The pin is `~5.1.0`.
+- The reference of syncom is written anew: `/all` and the plugins of the lean core, `host` on a server, the
+  engine a browser has to name, `ALX_ERR_*` codes, and wrpc 5.0 on both ends.
+
+### Added
+
+- **A SharedWorker that syncs for every tab**, in `syncom-client.md` of `js-local-first-sync`: one database,
+  one connection, and the tabs' own calls over it. `keepOpen` shares one client between syncom and the app.
+- **`WrpcClientProxy` with `pages`**, in `pwa-storage.md`: a share of the connection for each tab.
+- **One telemetry value** for a wrpc server, its clients, its threads and syncom, in `node-observability`.
+- **The subpaths `/hooks`, `/telemetry` and `/worker/router`**, in `alexis-libraries`.
+- **An `'error'` nobody listens for is printed** by a wrpc client at every failed attempt, under
+  `logger: false` too. The skills say to listen.
+
+### Fixed
+
+- **`retry` sends a call again that was cut off in flight**, and one whose thread died: both end in a 503.
+  The skills said that wrpc only rejects it.
+- **The leader of `openShared()` registers the server.** The example of `js-local-first-sync` never called
+  `addNode()`, so a first open did not sync.
+- **`validate()` in the example of syncom** needs `/all`: the core has no hash chain.
+- **The `conflict` event of syncom** carries `sid`, not `id`, and its codes are `ALX_ERR_LOCKED`,
+  `ALX_ERR_QUOTA`, `ALX_ERR_UNPERSISTED`, `ALX_ERR_NOT_LEADER` and `ALX_ERR_LEADER_LOST`.
+- **OPFS is the default of syncom under `/all` only.** The core has no engine in a browser.
+
+### Upgrading from 1.5.0
+
+1. Move to `@alexify/wrpc` 5.1.0. The wire is that of 4.x, so the ends move in any order. Start each client
+   once: an old form throws a `ConfigError` that names the import.
+2. Turn on `retry: { attempts: Infinity }` for a client with feeds, and give each call that writes
+   `{ retry: false }` or an operation id the server deduplicates.
+3. Pin `~5.1.0` where you use `/worker` or `/worker/router`.
+4. With syncom, replace `unit({ authorize })` by the `auth` of wrpc and `unit({ scopes })`, dial with
+   `WrpcClient.start()`, and match `ALX_ERR_*` codes.
+5. Keep the default `generateId` of a server whose clients share the connection of a worker.
+
 ## [1.5.0] - 2026-12-26
 
 A minor release: the skills follow `@alexify/wrpc` 4.1 and its worker threads. They described 4.0. No example
@@ -512,7 +565,8 @@ The releases of the project this one was copied from, up to the commit of the fo
 - Autodetect IDE dirs and link skills without a menu prompt
 - Prune stale symlinks on re-run after package update
 
-[unreleased]: https://github.com/Alexis-Technologies/metaskills/compare/v1.5.0...HEAD
+[unreleased]: https://github.com/Alexis-Technologies/metaskills/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/Alexis-Technologies/metaskills/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/Alexis-Technologies/metaskills/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/Alexis-Technologies/metaskills/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/Alexis-Technologies/metaskills/compare/v1.2.0...v1.3.0

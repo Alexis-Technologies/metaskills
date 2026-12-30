@@ -1,7 +1,8 @@
 # wrpc across instances
 
-What `@alexify/wrpc` 4.1 offers once more than one process, or thread, serves realtime traffic. Checked on
-Node.js 24 and wrpc 4.1.1 with two instances over `MemoryBackplane` and with thread groups.
+What `@alexify/wrpc` 5 offers once more than one process, or thread, serves realtime traffic. Checked on
+Node.js 24 and wrpc 5.1.0 with two instances over `MemoryBackplane` and with thread groups, a port each. One
+port for all threads was checked on Linux with 4.1.1.
 `createRedisSessionStore` ran with an ioredis-shaped fake on 4.0, `createRedisAdapter` over such a fake on
 2.2 only. A real Redis was not available.
 
@@ -30,6 +31,8 @@ const server = new Server({ router, backplane, instanceId, cluster, sessions: { 
 - `subjects: true` lets `revoke({ subject })` delete the rows of an account, for two more commands a
   write.
 - `instanceId` must be stable and must not contain a dot: a client id is `<instanceId>.<generated>`.
+- Keep the default `generateId`, or one whose ids occur nowhere else. A browser worker that shares its
+  connection with tabs finds whose a binary stream is by its id: a counter sends it to the wrong tab.
 - Use `new MemoryBackplane()` from `@alexify/wrpc/scaling` to test several instances in one process.
 
 ## Who needs sticky routing

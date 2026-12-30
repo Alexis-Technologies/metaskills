@@ -1,19 +1,22 @@
 # @alexify/wrpc
 
 RPC protocol for Node.js and browsers: one router of procedures over WebSocket, HTTP, SSE,
-WebTransport, WebRTC, worker threads and brokers. Version 4.1.1, tag `v4.1.1`, **Node.js 22+**, no
+WebTransport, WebRTC, worker threads and brokers. Version 5.1.0, tag `v5.1.0`, **Node.js 22+**, no
 runtime dependencies, hosts injected. Uses `'use strict'` in `src/`, unlike the other libraries.
 
 | Entry | Holds |
 | --- | --- |
-| `@alexify/wrpc` | `Server`, `RpcServer`, `WrpcClient`, `defineRouter`, `procedure`, `tracked`, `createEventLog`, `createEventStream`, `MemorySessionStore`, `WrpcError`, `ConfigError` |
+| `@alexify/wrpc` | `Server`, `RpcServer`, `WrpcClient`, `connect`, `ClientWsTransport`, `ClientHttpTransport`, `defineRouter`, `procedure`, `tracked`, `createEventLog`, `createEventStream`, `MemorySessionStore`, `WrpcError`, `ConfigError` |
 | `/fastify`, `/express`, `/uws` | host adapters, `wrpcFastify` for Fastify |
 | `/scaling` | backplanes, `createRedisAdapter`, `createRedisSessionStore` |
 | `/broker`, `/broker/redis`, `/broker/nats`, `/broker/amqp`, `/broker/kafka` | message brokers |
 | `/auth`, `/auth/gate` | `bearerTransport`, `payloadTransport`, `bearerAuth`, token stores; `createAuthGate` for a WebRTC peer host |
+| `/hooks`, `/telemetry` | `defineHooks`, `createTelemetry`: one value for a server and its clients |
 | `/protoarray` | `protoarrayCodec`, the negotiated packet codec |
-| `/worker`, `/worker/piscina` | thread groups since 4.1, `@experimental`: `createWorkers`, `serveWorker`, `transfer`, `WorkerError`; `createPiscinaPool` |
-| `/sse`, `/wt`, `/webrtc`, `/ws`, `/engine` | transports and engines |
+| `/worker`, `/worker/piscina` | thread groups since 4.1, `@experimental`: `createWorkers`, `serveWorker`, `transfer`, `WorkerError`, `ClientWorkerTransport`; `createPiscinaPool` |
+| `/worker` in a browser | stable: `WrpcClientProxy` and `ClientEventTransport`, one connection for every tab |
+| `/worker/router` | `createRouterHost`, procedures that run in that worker, since 5.1, `@experimental` |
+| `/sse`, `/wt`, `/webrtc`, `/ws`, `/engine` | transports and engines: `ClientSseTransport`, `ClientWtTransport`, `ClientRtcTransport` |
 | `/encryption`, `/deflate`, `/query` | end-to-end encryption, compression, TanStack Query binding |
 
 ## When to choose it
@@ -128,9 +131,51 @@ FastifyRequest a call came with.
 `context` has `client`, `session`, `principal`, `server`, `signal`, `state`, `uuid`, `method`,
 `procedure`, `request`, `http`, `join` and `watch`.
 
+## Client
+
+Without `transport` the URL picks a WebSocket (`ws:`) or plain HTTP (`http:`), which carries no feeds or
+events. Everything else is a value from its subpath, so a page downloads what it uses:
+
+```js
+const { connect, ClientWsTransport } = require('@alexify/wrpc');
+const { defineHooks } = require('@alexify/wrpc/hooks');
+const { ClientSseTransport } = require('@alexify/wrpc/sse');
+const { createTelemetry } = require('@alexify/wrpc/telemetry');
+
+const client = await connect(url, {
+  transport: [ClientWsTransport, ClientSseTransport], // tried in this order
+  hooks: defineHooks({ onError: report }),
+  telemetry: createTelemetry({ api }), // the @opentelemetry/api module
+});
+```
+
+| 4.x | 5.0 |
+| --- | --- |
+| `transport: 'http'` | nothing for an `http:` URL, else `ClientHttpTransport` |
+| `transport: ['ws', 'sse']` | `[ClientWsTransport, ClientSseTransport]` |
+| `transport: 'worker'` | `ClientWorkerTransport` of `/worker` |
+| `connect(url, { worker })` | the same with `transport: ClientEventTransport` of `/worker` |
+| `WrpcClientProxy` of the main entry | of `/worker` |
+| `hooks: { … }`, `telemetry: { api }` | `defineHooks({ … })`, `createTelemetry({ api })` |
+| `authorize`, `principal`, `addHook()` | the same, on a client that has `hooks`: `defineHooks()` is enough |
+
+The old forms throw a `ConfigError` that names the import, so one test run finds them. A server, a router
+and `createWorkers` still take bare `hooks` and `telemetry`.
+
+- **`WrpcClient.start(url, options)`** (5.1) answers a client at once and connects behind it, by the cycle
+  of a reconnect. Use it where the server may be away: a page opened offline, a worker. `connect()`
+  rejects there. Until `'open'` a call is a 503, or waits under `retry`.
+- **`retry` covers feeds as well as calls** since 4.2: `{ attempts: Infinity }` opens a feed again after a
+  503, from the last event id. Without it a refused feed is over. **It also sends a call again that was cut
+  off in flight**, since that is a 503 as well: the handler runs twice. Give a write
+  `{ retry: false }` (`client.api.orders.push(order, { retry: false })`), and the calls inside
+  `authenticate` and `refresh` too.
+- Listen to `'error'`. With no listener every failed attempt is printed, under `logger: false` too.
+- One connection for a SharedWorker and its tabs: `js-local-first-sync`.
+
 ## Worker threads
 
-Since 4.1, `@experimental`: the API may change in a minor, so pin `~4.1.1`. A procedure that computes says
+Since 4.1, `@experimental`: the API may change in a minor, so pin `~5.1.0`. A procedure that computes says
 `worker: { exclusive: true }`, and the server gets the groups:
 
 ```js
@@ -143,8 +188,6 @@ await threads.start(); // cpu.js: module.exports = serveWorker({ router })
 await server.listen();
 ```
 
-- **Not on 4.1.0**: there every procedure with `worker` answers a 500 under an `auth` that has no
-  `authenticate`. Fixed in 4.1.1.
 - The handler works on copies, `context.request` is `null`, and `client.join()` and `startSession()` answer a
   promise. `threads.pool('cpu').run('unit/name', args)` asks no right.
 - A lost thread or a full queue is a 503 with `details.reason` `worker-*`. Close with
@@ -169,7 +212,8 @@ cancelled call ends in `onRequestAbort` in place of `onResponse`.
 - `onSend` gets `(context, head, payload, extra)` with the written text, for errors too, and returns a
   replacement. Redact in `preSerialization`, which gets the result.
 - `preSerialization` and `onSend` run for **every value** of a feed. The others run once.
-- There is no `(context, next)` chain: a hook returns or throws. `WrpcClient` takes the same phases.
+- There is no `(context, next)` chain: a hook returns or throws. `WrpcClient` takes the same
+  phases, through `defineHooks()`.
 - Events of one connection wait for the hooks of the ones before them (`eventOrder`).
 
 ## Errors
@@ -234,6 +278,8 @@ const login = procedure({
 - `server.close({ drain })` waits for calls, never for subscriptions. Close the injected backplane
   after it.
 - An event for a unit the client did not `load()` surfaces as `unhandled-event` on the client.
+- Keep the default `generateId` where tabs share the connection of a worker: a stream goes to whoever is
+  sent its id first, and a counter's `5` is in almost every packet.
 - A stream's `write()` answers `false` past the mark, over a WebSocket too since 3.1: wait for
   `'drain'`. A handler may hold 256 open streams towards a client (`maxOutboundStreams`).
 

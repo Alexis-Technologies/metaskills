@@ -1,7 +1,7 @@
 # wrpc patterns: a complete realtime service
 
-Read this when building or reviewing a service on `@alexify/wrpc` 4.x. The files below were run
-together on Node.js 24 against the real `wrpc` 4.1.1, `kerberos`, `metaschema` and Fastify, over real
+Read this when building or reviewing a service on `@alexify/wrpc` 5.x. The files below were run
+together on Node.js 24 against the real `wrpc` 5.1.0, `kerberos`, `metaschema` and Fastify, over real
 sockets. An app writes the same code as ESM TypeScript.
 
 ## Packets
@@ -81,7 +81,8 @@ module.exports = { createAuthorize };
 - A role check that needs no record goes into `preAuthorize(context, principal, authz)`, which runs
   before the payload is parsed. `extra.args` is unvalidated there: never query a database with it.
 - A mounted syncom unit declares no `authz`. Mount it as
-  `syncom: { ...unit, auth: { authorize: false } }`: its own `authorize` and `authorizeWrite` decide.
+  `syncom: { ...unit, auth: { authorize: false } }`: its own `scopes` and `authorizeWrite` decide, with the
+  same principal.
 
 ## Domain errors (`errors.js`)
 
@@ -297,7 +298,8 @@ const { WrpcClient } = require('@alexify/wrpc');
 const connectChat = async (url, { headers, onMessage, onValue, onEnd }) => {
   const reconnect = { minDelay: 500, maxDelay: 30000, factor: 2, jitter: true };
   const heartbeat = { interval: 20000, timeout: 5000 };
-  const options = { headers, reconnect, heartbeat, callTimeout: 7000 };
+  const retry = { attempts: Infinity, on: [503] };
+  const options = { headers, reconnect, heartbeat, retry, callTimeout: 7000 };
   const client = await WrpcClient.connect(url, options);
   const args = { room: 'general' };
   const join = () => client.api.chat.join(args);
@@ -326,9 +328,20 @@ module.exports = { connectChat };
   retries each. A refused refresh, or a `401` `revoked`, signs the client out: listen to
   `'signed-out'`. A refresh that failed with a 5xx or a closed socket is tried again and signs nobody out.
   A `403` with `reason: 'forbidden'` is never refreshed.
-- The client takes the server's hook phases (`hooks`, `client.addHook`), in a browser too.
-- A call in flight when the socket dies rejects and is **not** replayed. `retry` is opt-in: enable it
-  only for idempotent calls, or send a client-generated operation id the server deduplicates.
+- The client takes the server's hook phases, in a browser too: `hooks: defineHooks({ onError })` of
+  `@alexify/wrpc/hooks`. A bare object is a `ConfigError` since 5.0, and so are `addHook`, `authorize` and
+  `principal` on a client without `hooks`.
+- **`retry` opens a refused feed again** (4.2): on the way back from a deploy a server that is still
+  starting answers 503, and without `retry` the feed is over and `onError` hears it. With it `onError` is
+  called once the last attempt was refused. A 401 is still the `refresh`'s.
+- **The same policy may run a call twice.** A call in flight when the socket dies ends with a 503 too:
+  without `retry` it rejects, with it the call is sent again, though the server may have done it. Every
+  call that writes says `client.api.chat.send(message, { retry: false })`, or carries an operation id the
+  server deduplicates. So do the calls inside `authenticate` and `refresh`, which have a schedule of
+  their own.
+- `connect()` rejects when the first connection fails. `WrpcClient.start(url, options)` (5.1) answers a
+  client at once: load the units on `'open'`.
+- Listen to `'error'`. With no listener every failed attempt is printed, under `logger: false` too.
 - wrpc keeps no offline queue. An outbox is the application's, see `js-local-first-sync`.
 
 ## Backplane and cluster

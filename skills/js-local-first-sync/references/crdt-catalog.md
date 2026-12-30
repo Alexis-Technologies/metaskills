@@ -392,8 +392,9 @@ if replicas merge directly with each other.
 - Metadata is per field and stays out of the record's data. There is no revision field.
 - The first call that writes a field sets its kind. If two nodes pick different kinds at once, a fixed
   order decides the same way everywhere.
-- A dropped register raises `conflict` with `{ kind, id, field, op, winner, loser }`.
+- A dropped register raises `conflict` with `{ kind, sid, field, op, winner, loser }`. A unique key taken
+  on two nodes raises it with `kind: 'unique'`.
 - `diff`, `merge` and `apply` from the package root are helpers over plain objects, not how it
   replicates. `merge` **adds** numbers, so a delta from `diff` is not a plain patch for numeric fields.
-- Known limits from its README: a counter straddling a concurrent reset, encrypted records stay local,
-  no proof of key possession at `hello`.
+- Known limits: a counter that straddles a concurrent `set()`, and encrypted records stay local. A nested
+  object is one register, so keep keys that change independently as fields of their own.
