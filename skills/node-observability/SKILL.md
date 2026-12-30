@@ -154,6 +154,21 @@ export const signInTraced = (signIn: SignIn): SignIn => (input) =>
 - On Fly.io, the built-in Prometheus can scrape an `[metrics]` endpoint instead of an OTLP push.
   Pick one path per service.
 
+### One telemetry value for wrpc
+
+```js
+import * as api from '@opentelemetry/api';
+import { createTelemetry } from '@alexify/wrpc/telemetry';
+
+const telemetry = createTelemetry({ api, includeIdentity: false }); // no peer address on spans
+```
+
+- Hand it as `telemetry` to `wrpcFastify`, `createWorkers` and every `WrpcClient`: a call is then one trace
+  over both ends. A client takes nothing else since wrpc 5.0, and a server the bare `{ api }` as well.
+- syncom takes the same value in `createDatabase({ telemetry })`, so a write, its push and the apply on the
+  server are one trace.
+- A server that strangers reach adds `trustRemoteContext: false`, or a client chooses its trace ids.
+
 ### Thread groups of wrpc
 
 - Runtime metrics of the main thread say nothing about the others. `threads.pool(name).threads` holds the

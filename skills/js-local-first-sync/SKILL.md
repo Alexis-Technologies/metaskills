@@ -22,6 +22,7 @@ sync through a log with cursors, and never lose a user's change silently.
 | Field edited by one person on several devices | LWW register per field | `update()`, `set()` |
 | Counters, likes, votes, view counts | PN-counter with per-replica totals | `inc()` |
 | Limited stock, quotas that must not go negative | Server check, or split the budget | `authorizeWrite` |
+| Records only some users may have | Scopes, decided on the server | `sync.scope`, `unit({ scopes })` |
 | Tags, reactions, membership | OR-Set (add wins), 2P-Set, G-Set | `add()`, `remove()` |
 | Collaborative text, ordered lists | A sequence CRDT, never hand-rolled | `text` plugin |
 | Moves in a hierarchy | Movable tree | `tree` plugin |
@@ -62,7 +63,7 @@ Default positions and why:
 - Persist the outbox with the record change in one IndexedDB transaction. Memory queues die with the
   tab or the Service Worker. syncom's log is this outbox: a write is logged before it resolves.
 - Use one sync connection per origin: a Service Worker or SharedWorker, or one leader tab elected
-  with `navigator.locks`. In syncom `openShared()` does this over the IndexedDB engine.
+  with `navigator.locks`. In syncom `openShared()` does both over the IndexedDB engine.
 - Validate everything that arrives from the network or another tab: shape, types, sizes. Reject the
   keys `__proto__`, `constructor`, `prototype` (prototype pollution through merges).
 
@@ -94,7 +95,7 @@ Default positions and why:
   received". Collect tombstones only after every replica has them, or at a snapshot epoch.
 - Decide add-wins or remove-wins explicitly per collection.
 - CRDTs guarantee convergence, not business validity. Invariants (balance >= 0, unique slug) need a
-  server decision. In syncom that is `authorizeWrite`, and a refused op is reverted on the client.
+  server decision. In syncom that is `authorizeWrite`, and a refused op is undone on every node.
 - A replica id is stable per device installation and changes when local storage is cleared.
 - In syncom a delete is a stamped marker: an edit stamped after it, by a node that had not seen it,
   brings the record back. A field keeps its kind: `inc()` on a register is refused.
@@ -150,9 +151,9 @@ Default positions and why:
   server copy is the backup.
 - Prefer a thin IndexedDB wrapper (schema, declarative `select`, validation before writes) over both
   inline raw calls and repository ceremony.
-- In syncom OPFS is the default and one tab owns it (a second gets `LOCKED`). Use
-  `idbEngine({ name })` for several tabs. `db.persist()` and `db.quota()` wrap the Storage API. A full
-  origin is a `QUOTA` rejection, or an `UNPERSISTED` `error` event when the record is held in memory.
+- In syncom name the engine: the core has none in a browser. One tab owns OPFS (a second gets
+  `ALX_ERR_LOCKED`), so use `idbEngine({ name })` for several. `db.persist()` and `db.quota()` wrap the
+  Storage API. A full origin is an `ALX_ERR_QUOTA` rejection.
 
 ### Validation on the client
 
@@ -165,7 +166,7 @@ Default positions and why:
 ## Patterns
 
 Hand-written CRDTs, the operation log and CAS patches, all tested, are in
-`references/crdt-catalog.md`. The code below ran on Node.js 24 against real syncom and wrpc.
+`references/crdt-catalog.md`. The code below ran on Node.js 24 against real syncom and wrpc 5.1.
 
 ### Schema, host and client (syncom)
 
@@ -189,18 +190,19 @@ const { schema } = require('./schema.js');
 
 const createHost = async ({ path, engine }) => {
   const db = await createDatabase({ path, schema, engine });
-  const unit = db.sync.unit({
-    authorize: ({ session }) => session?.state.id !== undefined, // access stays 'session'
-    authorizeWrite: ({ op }) => op.type !== 'delete', // op.actor is the writer's own claim
-  });
+  // Also handed over: current, after and peer.principal, the user behind the node
+  const authorizeWrite = ({ op }) => op.type !== 'delete';
+  const unit = db.sync.unit({ authorizeWrite });
   return { db, unit: { ...unit, auth: { authorize: false } } }; // for defineRouter({ syncom: unit })
 };
 
 module.exports = { createHost };
 ```
 
-A fail-closed wrpc `auth` policy refuses the unit, whose procedures declare no rule. With
-`authorize: false` the unit's own `authorize` and `authorizeWrite` decide.
+The `auth` policy of wrpc says who may call. A fail-closed one refuses the unit, whose procedures
+declare no rule, hence `authorize: false`. Here every signed-in user gets every record. To give each
+their own, open every node with the same `sync: { scope: (sid, data) => data.board ?? '*' }` and pass
+`unit({ scopes: (principal) => principal.boards })`: asked at hello and again every minute.
 
 ```js
 // board.js
@@ -208,29 +210,23 @@ const { WrpcClient } = require('@alexify/wrpc');
 const { createDatabase } = require('@alexify/syncom/all');
 const { createWrpcLink } = require('@alexify/syncom/wrpc');
 
-const { keepDialing } = require('./dial.js');
 const { schema } = require('./schema.js');
 
 const openBoard = async ({ url, engine, signIn }) => {
-  const reconnect = { minDelay: 500, maxDelay: 30000 };
-  const connect = async (node) => {
-    const client = await WrpcClient.connect(node.url, { reconnect, authenticate: signIn });
-    return createWrpcLink(client);
-  };
+  const options = { retry: { attempts: Infinity }, authenticate: signIn };
+  const connect = (node) => createWrpcLink(WrpcClient.start(node.url, options));
   const db = await createDatabase({ path: 'board', schema, engine, sync: { connect } });
   if (db.sync.listNodes().length === 0) await db.sync.addNode({ url });
   await db.persist();
-  const stopDialing = keepDialing(db);
-  return { db, stopDialing }; // never await the first replication before showing the UI
+  return db; // never await the first replication before showing the UI
 };
 
 module.exports = { openBoard };
 ```
 
-wrpc reconnects a link that was once open, and `authenticate` signs in again before the feed resumes.
-A first dial while offline is different: `WrpcClient.connect` rejects, and syncom keeps the node
-registered with no link until the next `db.sync.sync()`. Without `keepDialing` (in
-`references/syncom-client.md`), an app opened offline never syncs.
+`start()` and `retry` let the app open offline: the first hello waits for the server. With
+`WrpcClient.connect()` a first dial that fails is not made again, and the app never syncs.
+`authenticate` signs in before each feed resumes. More in `references/syncom-client.md`.
 
 ### Fields merge by kind
 
@@ -269,19 +265,17 @@ const engine = idbEngine({ name: 'board' });
 const election = { locks: navigator.locks };
 const options = { createDatabase, engine, path: 'board', schema, election, sync: { connect } };
 const board = await openShared(options);
-let stopDialing = null;
-const lead = () => {
-  if (stopDialing) stopDialing();
-  stopDialing = keepDialing(board); // only the leader replicates
+const register = async () => {
+  await board.waitForLeadership(); // only the leader replicates
+  if (board.sync.listNodes().length === 0) await board.sync.addNode({ url }); // kept on disk
 };
-if (board.isLeader()) lead(); // onLeader does not fire for a tab that already leads
-board.onLeader(lead);
+register().catch(reportError);
 ```
 
-Without a `channel`, a follower's write is refused with `NOT_LEADER`. Pass one to forward writes.
-A write that may have reached a lost leader rejects with `LEADER_LOST` and `maybeApplied: true`: read
-the record before writing again. The alternative is one wrpc connection in a worker, through
-`WrpcClientProxy` and `WrpcClient.connect(url, { worker })`.
+Without a `channel`, a follower's write is refused with `ALX_ERR_NOT_LEADER`. A write that may have
+reached a lost leader rejects with `ALX_ERR_LEADER_LOST` and `maybeApplied: true`: read the record before
+writing again. Better where the browser has it: a SharedWorker leads, takes the writes of every tab and
+lends them its wrpc connection (`references/syncom-client.md`).
 
 ## Anti-patterns
 

@@ -22,14 +22,14 @@ consumer is the Validation chain of `js-contracts-schemas`.
 
 ## Versions and status
 
-Read from each repository on 2026-12-26 (`package.json`, git tags, `CHANGELOG.md`). The released
+Read from each repository on 2026-12-30 (`package.json`, git tags, `CHANGELOG.md`). The released
 versions match npm on that date. Before pinning, run `pnpm view <package> version`, and read
 `node_modules/<package>/package.json` before trusting an API detail.
 
 | Package | Version | Node.js | Status | Role |
 | --- | --- | --- | --- | --- |
 | `@alexify/kerberos` | 5.0.0 | 18+ | released | authorization policies |
-| `@alexify/wrpc` | 4.1.1 | **22+** | released, `/worker` experimental | realtime RPC |
+| `@alexify/wrpc` | 5.1.0 | **22+** | released, threads and `/worker/router` experimental | realtime RPC |
 | `@alexify/migronaut` | 3.0.0 | **22.18+** | released | MongoDB migrations |
 | `@alexify/metaschema` | 4.0.0 | 18+ | released | single source of schemas |
 | `@alexify/protoarray` | 3.1.0 | 18+ | released | positional JSON serialization |
@@ -116,7 +116,8 @@ const plan = await kerberos.planResources({ principal, resource: { kind: 'expens
 
 ## wrpc
 
-Choose it for realtime next to REST, mounted in Fastify through `@alexify/wrpc/fastify`.
+Choose it for realtime next to REST, mounted in Fastify through `@alexify/wrpc/fastify`. Target 5.x: the
+wire is that of 4.x, so the two ends move in any order, and a server needs no change.
 
 ```js
 const { defineRouter, procedure } = require('@alexify/wrpc');
@@ -140,6 +141,11 @@ const router = defineRouter({ chat: { send } }, { auth: { authorize } });
 - A login over WebSocket sets no cookie. Log in over HTTP.
 - `MemorySessionStore` is the default: replace it past one process.
 - An option nobody reads is a `ConfigError` since 4.0: start the server once before a deploy.
+- **A client takes what it uses as a value** since 5.0, from the subpath that holds it: a transport class
+  (`ClientSseTransport` of `/sse`), `defineHooks()` of `/hooks`, `createTelemetry()` of `/telemetry`. A name
+  (`'sse'`) or a bare object is a `ConfigError` that says what to import.
+- `WrpcClient.connect()` rejects while the server is down. `WrpcClient.start()` (5.1) answers a client at
+  once and connects behind it.
 
 ## migronaut
 
@@ -241,7 +247,7 @@ if (!receipt.successful) logger.error({ errors: receipt.errorMessages }, 'send f
 **Not published (0.0.1).** Never add it to a production dependency or advise installing it, even
 though its own docs show an install command for a future release. For realtime data today use
 `wrpc` over the native driver, with the concepts in `js-local-first-sync`. Use syncom only in
-experiments, through a workspace link, with the maintainer's agreement.
+experiments, through a workspace link, with the maintainer's agreement and wrpc 5.x on both ends.
 
 ## How they combine
 
@@ -265,6 +271,7 @@ A realtime write in an app:
 - `cache`, `codec` or a Pino instance passed to `new Kerberos` directly: 5.0 refuses them.
 - Authorizing a list with `isAllowed` per row instead of `planResources`.
 - Writing a Zod, TypeBox or Ajv schema by hand next to a metaschema definition.
+- `transport: 'ws'`, bare `hooks` or bare `telemetry` on a wrpc client: 5.0 refuses them.
 - `model.dts` without `register()` of `/generators`.
 - Matching `'is not expected'` or any other validation message text.
 - Migrations that change data without passing `{ session }` in a transaction.

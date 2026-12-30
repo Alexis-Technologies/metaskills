@@ -18,11 +18,12 @@ close, keep domain code transport-agnostic, and design reconnection and scale-ou
 | Realtime with no Fastify | wrpc `Server`, or `createWrpc` from `/express` on a bare `http.Server` |
 | Presence, cursors, typing | Room events (at-most-once) |
 | A feed the client must not miss | Subscription with `tracked` and `createEventLog`, or `brokerFeed` |
-| Push through a proxy that blocks WebSocket | wrpc SSE: `transport: ['ws', 'sse']` |
+| Push through a proxy that blocks WebSocket | SSE next: `transport: [ClientWsTransport, ClientSseTransport]` |
+| One connection for every tab | `WrpcClientProxy` in a SharedWorker (`js-local-first-sync`) |
 | Node.js as a client | `WrpcClient`. Global `WebSocket` (Node 22+) for a non-wrpc peer |
 | Browser-to-browser data | WebRTC data channel (`@alexify/wrpc/webrtc`), server for signaling |
 | A peer that speaks plain WebSocket | `ws` with `noServer: true`, see `references/server-patterns.md` |
-| Existing Socket.IO code | Keep it and apply the rules. It is not a plain WebSocket protocol |
+| Existing Socket.IO code | Keep it and apply the rules |
 | Framing bugs, a protocol library | `references/rfc6455.md` |
 
 |  | Library `@alexify/*` | App (`auth8`) |
@@ -36,10 +37,10 @@ Default positions and why:
 
 - Business logic, the database and serialization take most server CPU, not the WebSocket library.
   Do not choose by echo benchmarks: measure memory, CPU and `performance.eventLoopUtilization()`.
-- Do not write protocol code in product projects. A framing parser is system code and belongs in a
-  tested library. wrpc has its own RFC 6455 engine and no dependencies.
+- Do not write protocol code in product projects: framing belongs in a tested library. wrpc has its
+  own RFC 6455 engine and no dependencies.
 - JSON is the default. `protoarrayCodec()` from `@alexify/wrpc/protoarray` on both ends shortens the
-  packets and is negotiated per connection. Measure first.
+  packets. Measure first.
 - Business logic must not know which transport delivered a call. A wrpc procedure already runs the
   same over WebSocket, HTTP and SSE. Keep `context` in the Presentation layer and pass plain values
   to the Application layer.
@@ -115,8 +116,10 @@ Default positions and why:
 - **Rooms are not restored.** A reconnect is a new server-side client. Call the `join` procedure again
   on `'reconnect'`, so the right is asked again. A re-join in `onConnect` asks none.
 - Never replay calls that were already sent: the server may have executed them. wrpc rejects them.
-  Use the opt-in `retry` only for idempotent calls, or send a client-generated operation id that the
-  server deduplicates.
+- A feed refused with a `503` is over, unless the client has `retry: { attempts: Infinity }`. **That also
+  sends calls again, the ones cut off in flight included**: a write takes `{ retry: false }` or an
+  operation id the server deduplicates.
+- `connect()` rejects while the server is away. `WrpcClient.start(url, options)` keeps dialing.
 - wrpc keeps no offline queue. Queue offline calls in a bounded outbox with an expiry per entry, see
   `js-local-first-sync`.
 
@@ -218,7 +221,7 @@ const router = defineRouter({ chat: { auth: { authz: { resource: 'room' } }, sen
 ```
 
 A procedure any session may call says `auth: { authorize: false }`. Mount a syncom unit the same way,
-`{ ...unit, auth: { authorize: false } }`, or it refuses every node.
+`{ ...unit, auth: { authorize: false } }`, or every node is refused: its own `scopes` decide.
 
 ### Session check before the `101`
 
@@ -258,14 +261,15 @@ The publisher does `const id = log.push(message)`, then `bus.emit(room, tracked(
 
 ```js
 const reconnect = { minDelay: 500, maxDelay: 30000, factor: 2, jitter: true };
-const client = await WrpcClient.connect('wss://app.example/api', { reconnect, callTimeout: 7000 });
+const retry = { attempts: Infinity }; // for the feed. A write says { retry: false }
+const client = await WrpcClient.connect('wss://app.example/api', { reconnect, retry });
 await client.load('chat');
 client.api.chat.on('message', render); // listeners survive a reconnect
 const feed = client.api.chat.feed.subscribe({ room }, { onData: render, onError: showError });
 ```
 
-Call through `client.api` each time: units are rebuilt on reconnect. `events.once()` does not
-work on a `WrpcClient`: wrap `client.on` in a promise.
+Call through `client.api` each time: units are rebuilt on reconnect. Since 5.0 transports are classes,
+and `hooks` and `telemetry` come from their subpaths (`alexis-libraries`).
 
 ## Anti-patterns
 
@@ -277,9 +281,9 @@ work on a `WrpcClient`: wrap `client.on` in a promise.
 - A `setInterval` per connection. Socket handlers whose closures capture large buffers.
 - `Map<userId, socket>` (the second tab replaces the first). Iterating all clients for room messages.
 - Assuming rooms survive a reconnect, or that room events are delivered exactly once.
-- Replaying non-idempotent calls after reconnect. No event id, so offline events are lost.
+- Replaying writes after a reconnect, `retry` included. No event id, so offline events are lost.
 - Importing `ws` or wrpc in Domain or Application code. Business logic calling `socket.send`.
-- Hand-written framing in an application. A parser that assumes one `data` event is one frame.
+- Hand-written framing in an application.
 - A proxy idle timeout shorter than the heartbeat. `MemorySessionStore` across instances.
 
 ## Checklist
@@ -290,7 +294,7 @@ work on a `WrpcClient`: wrap `client.on` in a promise.
 - [ ] `input` is a metaschema `Schema`. Domain errors map to numeric codes.
 - [ ] `maxBuffer`, `maxBackpressure`, `maxCalls`, a rate limit and `introspection` are set.
 - [ ] Rooms are re-joined on `'reconnect'`. Feeds use `tracked` and handle `since() === null`.
-- [ ] Already-sent calls are not replayed. Mutating calls carry ids where retried.
+- [ ] Calls that write are not replayed, or carry ids.
 - [ ] Shutdown uses `drain`. The backplane closes after it.
 - [ ] Multi-node: backplane, shared session store, `instanceId`, proxy forwards `Upgrade`, idle
       timeouts exceed the heartbeat.

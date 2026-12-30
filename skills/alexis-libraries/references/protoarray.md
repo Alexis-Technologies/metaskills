@@ -63,6 +63,7 @@ const client = await WrpcClient.connect(url, { codec: protoarrayCodec() });
 - A typed payload arrives with every key of its schema, `null` where the value had none. Test
   `args.age === null || args.age === undefined`, not `'age' in args`.
 - An application that negotiates WebSocket subprotocols itself never sees the codec's tokens.
+- With `binary` a Node.js client below 4.2.1 compresses nothing, whatever its `compression` says.
 
 ## Binary wire
 

@@ -216,8 +216,8 @@ Checked over a real WebSocket: a `USER` session gets 403 on the guarded and on a
 procedure, an `ADMIN` session passes the guarded one, and an anonymous caller gets 401.
 
 `system/introspect` passes the policy too: without that line `client.load()` gets 403. A mounted
-syncom unit declares no `authz`. Mount it as `{ ...unit, auth: { authorize: false } }`, because its own
-`authorize` and `authorizeWrite` decide. The full service is in `node-websocket-realtime`.
+syncom unit declares no `authz`. Mount it as `{ ...unit, auth: { authorize: false } }`: its own `scopes`
+and `authorizeWrite` decide, with the principal wrpc knows. The full service is in `node-websocket-realtime`.
 
 ## List endpoints: query plans
 

@@ -144,10 +144,34 @@ The `isUpdating` flag avoids a reload loop on the first install, when
 
 ## One connection for all tabs inside a worker
 
-With wrpc, run `WrpcClientProxy` in the worker and connect pages with
-`WrpcClient.connect(url, { worker })`: the proxy routes answers to the port
-that asked and broadcasts events to every port. With syncom, `openShared()`
-elects a leader tab that alone replicates.
+With wrpc 5, run `WrpcClientProxy` in the worker. It routes answers to the port that asked and
+broadcasts events to every port:
+
+```js
+// wrpc-worker.js: make the proxy before the first await, or the first tab is not heard
+import { WrpcClientProxy } from '@alexify/wrpc/worker';
+
+const pages = { maxCalls: 100, maxSubscriptions: 32, idleTimeout: 120_000 };
+const proxy = new WrpcClientProxy({ url: 'wss://app.example/api', pages });
+```
+
+```js
+// In a page
+import { connect } from '@alexify/wrpc';
+import { ClientEventTransport } from '@alexify/wrpc/worker';
+
+const worker = new SharedWorker('/wrpc-worker.js', { name: 'wrpc' });
+const client = await connect(url, { transport: ClientEventTransport, worker });
+```
+
+- The server counts one client for all tabs. `pages` gives each a share, and `idleTimeout` lets go of a
+  tab that vanished. Keep it well above the heartbeat of the pages (30 s).
+- One connection is one session: a sign-in or a sign-out in a tab is one in every tab.
+- `new WrpcClientProxy({ client })` (5.1) shares a client the worker uses itself. With syncom that is how
+  a worker syncs and carries the calls of its tabs: `references/syncom-client.md`.
+- Not every browser has `SharedWorker`: test for it, and connect from the page where it is missing.
+
+With syncom and no worker, `openShared()` elects a leader tab that alone replicates.
 
 A hand-written worker splits into caching, one connection (reconnect, outbox)
 and sync (state in OPFS, CRDT apply). The worker sends its last log position
@@ -282,6 +306,6 @@ const { usage, quota } = await navigator.storage.estimate();
 - Catch `QuotaExceededError` on writes and tell the user; compact logs and
   drop caches before failing.
 
-In syncom, `db.persist()` and `db.quota()` wrap these calls. A full origin is a
-`QUOTA` rejection when the log refuses the op, or an `UNPERSISTED` `error` event
-when the op is logged and its record is held in memory until the next open.
+In syncom, `db.persist()` and `db.quota()` wrap these calls. A full origin is an
+`ALX_ERR_QUOTA` rejection when the log refuses the op, or an `ALX_ERR_UNPERSISTED`
+`error` event when the op is logged and its record is held in memory until the next open.
